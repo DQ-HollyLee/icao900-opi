@@ -570,3 +570,44 @@ iOS 则必须同时启动系统识别，否则降级通道根本不存在。
 2. 测试全绿后，才建安卓 Release 并上传 APK；
 3. iOS 走 tag → CI → 自动建 prerelease，再补正文；
 4. **发布过的资产不可变**：要改就发新版本号，绝不就地覆盖同一 tag 的下载文件。
+
+## 14. iOS 诊断日志（1.4.2）与「回放失败」的真正根因
+
+### 14.1 回放为什么一直失败
+
+两次修法都只换了下游，没换根因：
+
+| 版本 | 做法 | 为什么还是失败 |
+|---|---|---|
+| 1.4.0 | `<audio src="app://local/rec/x.wav">` + scheme handler 补 `206` | WKWebView 对自定义 scheme 的支持不完整，AVPlayer 仍常判成「不可播放」 |
+| 1.4.1 | 原生读文件 → base64 → `new Audio('data:audio/wav;base64,…')` | `play()` 必须在**用户手势的调用栈**里；base64 是异步回来的，手势已失效 → `NotAllowedError` |
+| **1.4.2** | **原生 `AVAudioPlayer` 直接播 `Documents/rec/*.wav`** | 不经过 WebKit 媒体栈、不要求手势、没有字符串长度上限 |
+
+要点：`playWav()` 里 `IS_IOS && B.playRec` 是第一优先级，base64 只作旧壳兜底，
+安卓继续用 `<audio>` 直读。OPI 记录页的「我的录音」也统一走 `playWav()`（原来是自己 `new Audio`）。
+
+### 14.2 诊断日志开关（设置页 →「诊断日志」）
+
+- **默认关闭**；关闭时 `dbg()` 直接 return，零开销。
+- 打开：原生新建 `Documents/debug/opi-YYYYMMDD-HHmmss.log`，写入版本 / 设备 / 屏尺寸 / 语言 / 时区 / 音频路由，
+  之后逐条记录：
+  - 每条桥调用（`JS→N`）：方法名 + 参数摘要（每项截断 120 字）；`setAi` 只记 `keyLen`，**不记 Key 明文**
+  - 录音（`REC`）：`seq / exp / asr / ai / autoStop / clip`、引擎实际采样率与声道、tap 次数、写盘样本数
+  - 识别（`ASR` / `AI-ASR` / `B64`）：ok、文本长度、错误码与描述、base64 长度
+  - 回放（`PLAY` / `ERR-PLAY`）：文件名、字节数、**WAV 头 12 字节十六进制**、时长、`play()` 返回值、
+    音频会话类别 / 音量 / 输出端口、结束或失败原因
+  - 前端（`APP` / `SET` / `ERR-JS` / `CHAT` / `PLAY`）：UA、屏尺寸、设置快照、未捕获异常与 promise 拒绝
+- 关闭：补一行「共 N 行 / X 字节 / 错误 M 条 / 记录 S 秒」并 `close()`。
+- **导出**：「导出日志」→ `UIActivityViewController`（iPad 用 `sourceRect` 锚点）→ 存到「文件」/ AirDrop / 发消息。
+- 另开了 `UIFileSharingEnabled` + `LSSupportsOpeningDocumentsInPlace`，
+  「文件」App → 我的 iPhone/iPad → ICAO900 OPI → `debug/` 也能直接取。
+- 保留策略：最多 6 份、单份 4MB 上限，超限写一行提示后停止（不刷屏、不撑爆沙盒）。
+
+### 14.3 排查顺序（下次再报"回放失败"）
+
+1. 开关打开 → 进练习页录一句 → 点回放 → 关闭开关；
+2. 导出日志，看 `PLAY` 行的 `bytes / head / dur / play=`：
+   - `读不到文件` → 被 `trimRecDir` / `prune` 清掉了（考试录音超 60MB 会从最旧的开始删）；
+   - `head` 不是 `52 49 46 46 … 57 41 56 45`（RIFF…WAVE）→ 写盘有问题；
+   - `play=0` → 会话被别的音频抢占，看同一行的 `cat/vol/out`；
+   - 完全没有 `PLAY` 行 → 前端根本没调到 `playRec`，看 `ERR-JS` 与 `JS` 行。

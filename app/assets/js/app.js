@@ -19,6 +19,24 @@
     try { return META ? (META.version() || '') : ''; } catch (e) { return ''; }
   })();
 
+  /* 诊断日志（设置页开关）。关着时 dbg() 立刻 return，不产生任何开销；
+     打开后每条要点送到原生，由原生写进 Documents/debug/*.log。
+     只记状态与尺寸，不传录音内容，也不传 API Key。 */
+  var DBG_ON = false;
+  function dbg(tag, msg) {
+    if (!DBG_ON) return;
+    try { if (B && B.log) B.log(String(tag), String(msg)); } catch (e) {}
+  }
+  /* 未捕获异常同样要留线索：iOS 上"点了没反应"经常是这里静默失败的 */
+  window.onerror = function (m, src, ln, col) {
+    dbg('ERR-JS', m + ' @' + (src || '?') + ':' + ln + ':' + col);
+    return false;
+  };
+  window.addEventListener('unhandledrejection', function (e) {
+    var r = e && e.reason;
+    dbg('ERR-JS', 'promise ' + ((r && (r.name + ': ' + r.message)) || r || '?'));
+  });
+
   var K_PROG = 'icao900.progress';
   var K_EXAM = 'icao900.exams';
   var K_SET = 'icao900.settings';
@@ -40,11 +58,15 @@
       theme: 'auto',
       ai: false, aiBase: 'https://api.openai.com/v1', aiModel: 'whisper-1', aiKey: '',
       localAsr: false,
-      chat: false, chatBase: 'https://api.openai.com/v1', chatModel: 'gpt-4o-mini', chatKey: ''
+      chat: false, chatBase: 'https://api.openai.com/v1', chatModel: 'gpt-4o-mini', chatKey: '',
+      debug: false
     },
     homeTab: 'ch',
     positions: {},
     lastRec: null,
+    dbgInfo: null,          // 原生的日志状态 {on,file,lines,bytes,kb,errs}
+    recOpts: null,          // 最近一次回放的回调（原生播放结束后用）
+    playPending: null,
     localInfo: null,        // 本地模型的设备/下载状态
     localPct: 0,
     view: 'home',
@@ -771,17 +793,43 @@
 
   function stopRecAudio() {
     if (S.recAudio) { releaseAudio(S.recAudio); S.recAudio = null; }
+    /* iOS 的录音是原生 AVAudioPlayer 在放，前端停不到它 */
+    if (IS_IOS && B && B.stopRec) { try { B.stopRec(); } catch (e) {} }
   }
-  /* 播放一段录音。iOS 上 app://local/rec/*.wav 用 <audio> 播不出来
-     （WKWebView 对自定义 scheme 不提供 Range，AVPlayer 直接判成不可播放），
-     改成让原生读成 base64、前端用 data URL —— 与网络栈完全无关。
-     Android 直读没问题，保持原样。 */
+  /* 播放一段录音。三条路，按可靠性排序：
+     ① iOS + 原生 AVAudioPlayer（B.playRec）—— 当前主路径。
+        WKWebView 对 app:// 自定义 scheme 不给 Range，<audio> 判成不可播放；
+        退一步用 base64 + data URL，play() 又必须落在「用户手势」的调用栈里，
+        而 base64 是异步回来的、手势早失效 —— 这才是"回放失败"反复出现的根因。
+     ② iOS 无原生播放（旧壳）：base64 + data URL 兜底。
+     ③ 安卓：<audio> 直读 app://local/rec/*.wav，一直正常。 */
   function playWav(url, opts) {
     opts = opts || {};
     if (!url) { if (opts.fail) opts.fail(); return; }
+    var name = String(url).split('/').pop();
+    dbg('PLAY', 'req name=' + name + ' url=' + url +
+      ' native=' + !!(IS_IOS && B && B.playRec));
+    if (IS_IOS && B && B.playRec) {
+      stopRecAudio();
+      S.recOpts = { name: name, opts: opts };
+      S.playPending = { name: name, opts: opts, native: true };
+      try { B.playRec(name); } catch (e) {
+        dbg('ERR-PLAY', 'bridge: ' + e);
+        S.playPending = null;
+      }
+      setTimeout(function () {
+        var p = S.playPending;
+        if (p && p.native && p.name === name) {
+          S.playPending = null;
+          dbg('ERR-PLAY', '原生回放 4s 没有回执 name=' + name);
+          if (opts.fail) opts.fail();
+        }
+      }, 4000);
+      return;
+    }
     if (IS_IOS && B && B.recB64) {
-      var name = String(url).split('/').pop();
       S.playPending = { name: name, opts: opts };
+      S.recOpts = { name: name, opts: opts };
       try { B.recB64(name); } catch (e) {
         S.playPending = null;
         if (opts.fail) opts.fail();
@@ -897,6 +945,9 @@
       /* 练习模式不需要识别（考官是你自己），只录音；考试才走识别 */
       var useLocal = S.ctx === 'exam' && localReady();
       if (B.setAsrEnabled) B.setAsrEnabled(S.ctx === 'exam' && !useLocal);
+      dbg('REC', 'startTurn ctx=' + S.ctx + ' exp=' + expectedMs(it) +
+        ' clip=' + (clip || '-') + ' ai=' + aiReady() + ' local=' + localReady() +
+        ' manual=' + manualStop);
       B.startTurn(expectedMs(it));
     } catch (e) { toast('录音启动失败'); }
   }
@@ -1057,6 +1108,7 @@
     var p = S.playPending;
     if (!p) return;
     S.playPending = null;
+    dbg('PLAY', 'b64 back name=' + ((o && o.name) || '') + ' len=' + ((o && o.b64) ? o.b64.length : 0));
     if (!o || !o.b64) { if (p.opts.fail) p.opts.fail(); return; }
     stopRecAudio();
     var a = new Audio('data:audio/wav;base64,' + o.b64);
@@ -1065,14 +1117,63 @@
       if (p.opts.end) p.opts.end();
       if (S.recAudio === a) stopRecAudio();
     };
-    a.onerror = function () { if (p.opts.fail) p.opts.fail(); };
-    a.play().catch(function () { if (p.opts.fail) p.opts.fail(); });
+    a.onerror = function () {
+      /* MediaError 的 code/message 是判断"data URL 放不出来"的唯一线索 */
+      dbg('ERR-PLAY', 'audio error code=' + (a.error && a.error.code) +
+        ' msg=' + (a.error && a.error.message) + ' total=' + o.b64.length);
+      if (p.opts.fail) p.opts.fail();
+    };
+    a.play().then(function () {
+      dbg('PLAY', 'b64 play ok');
+    }).catch(function (e) {
+      dbg('ERR-PLAY', 'b64 play rejected ' + ((e && e.name) || '') + ' ' + ((e && e.message) || ''));
+      if (p.opts.fail) p.opts.fail();
+    });
+  };
+  /* iOS 原生回放的回执：开始成功 / 失败。
+     用文件名核对，避免"上一段的 stop 回执"把这一段的 fail/end 提前触发。 */
+  N.onRecPlay = function (o) {
+    if (!o) return;
+    var rec = S.recOpts;
+    if (o.ok) {
+      S.playPending = null;
+      dbg('PLAY', 'native ok name=' + o.name + ' dur=' + o.dur + 'ms');
+      return;
+    }
+    dbg('ERR-PLAY', 'native fail name=' + (o.name || '') + ' err=' + (o.err || ''));
+    S.playPending = null;
+    if (rec && rec.name === o.name) {
+      S.recOpts = null;
+      if (rec.opts && rec.opts.fail) rec.opts.fail();
+    }
+  };
+  N.onRecPlayEnd = function (o) {
+    var n = (o && o.name) || '';
+    dbg('PLAY', 'native end name=' + n + ' ms=' + ((o && o.ms) || 0));
+    if (S.playPending && S.playPending.name === n) S.playPending = null;
+    var rec = S.recOpts;
+    if (!rec || rec.name !== n) return;
+    S.recOpts = null;
+    if (rec.opts && rec.opts.end) rec.opts.end();
+  };
+  /* 诊断日志状态（开关、落盘后的行数/大小） */
+  N.onDebug = function (o) {
+    if (o && typeof o === 'object') S.dbgInfo = o;
+    var tip = $('#dbgInfoTip');
+    if (tip) tip.innerHTML = dbgInfoText();
+  };
+  N.onLogExport = function (o) {
+    if (!o) return;
+    toast(o.ok ? '日志已导出' : ('导出失败：' + (o.msg || '未知原因')));
   };
   /* 原生回报的真实采集格式：iPad 上排查「录不到声音」全靠这三个数 */
   N.onDiag = function (o) {
     if (o && typeof o === 'object') S.diag = o;
   };
   N.onRecord = function (o) {
+    dbg('REC', 'onRecord url=' + ((o && o.url) || '-') + ' ms=' + ((o && o.ms) || 0) +
+      ' voiced=' + ((o && o.voicedMs) || 0) + ' tap=' + ((o && o.tap) || 0) +
+      ' inRate=' + ((o && o.inRate) || 0) + ' err=' + ((o && o.err) || '-'));
     if (!S.turn) S.turn = {};
     /* 自检已超时/被手动取消后才到的录音：丢掉，别让它进入考试或练习流程 */
     if (S.probeStopped) {
@@ -1132,6 +1233,8 @@
     finalizeTurn();                        // 练习：录完就结束，不算分
   };
   N.onAsr = function (o) {
+    dbg('ASR', 'sys ok=' + (o && o.ok) + ' len=' + (((o && o.text) || '').length) +
+      ' msg=' + ((o && o.msg) || '-') + ' text=' + ((o && o.text) || ''));
     if (S.asrProbe) { probeDone(o); return; }   // 设置页"测试识别"
     if (!S.turn) S.turn = {};
     /* 系统识别结果在 iOS 上先存成「兜底」，不立刻结算：在线优先，等它失败时才拿出来用。
@@ -1176,6 +1279,8 @@
     if (o && o.msg) toast(o.msg);
   };
   N.onAiAsr = function (o) {
+    dbg('AI-ASR', 'ok=' + (o && o.ok) + ' name=' + ((o && o.name) || '-') +
+      ' len=' + (((o && o.text) || '').length) + ' msg=' + ((o && o.msg) || '-'));
     if (S.asrProbe) { probeDone(o); return; }
     if (S.ctx === 'opichat' && S.ochat) { chatAsrDone(o); return; }
     if (!S.turn) S.turn = {};
@@ -1385,6 +1490,8 @@
     if (bt) bt.textContent = 'AI 识别中…';
     if (bd) bd.textContent = '上传录音转写（' + S.settings.aiModel + '）'
       + (IS_IOS ? '，失败会自动改用本机识别' : '，稍等');
+    dbg('AI-ASR', 'request name=' + t.aiName + ' model=' + S.settings.aiModel +
+      ' base=' + S.settings.aiBase);
     try {
       B.aiTranscribe(t.rec.url);
     } catch (e) {
@@ -2070,6 +2177,37 @@
       '<span class="set-tip">录音偏小时把这段发给开发者</span></div></div>';
   }
 
+  /* 诊断日志：只在原生支持（iOS）时出现。
+     打开 → 原生开始逐条记录；关闭 → 落盘并补一行汇总；导出 → 系统分享面板。 */
+  function dbgInfoText() {
+    var i = S.dbgInfo || {};
+    if (i.on) {
+      return '记录中' + (i.file ? ' · ' + esc(i.file) : '') +
+        (i.lines ? ' · 已 ' + i.lines + ' 行 / ' + (i.kb || 0) + ' KB' : '') +
+        (i.errs ? ' · 错误 ' + i.errs + ' 条' : '');
+    }
+    if (i.file) {
+      return '上次已保存 ' + esc(i.file) + (i.kb ? '（' + i.kb + ' KB' : '') +
+        (i.lines ? ' · ' + i.lines + ' 行' : '') + (i.kb ? '）' : '');
+    }
+    return '还没有日志文件';
+  }
+
+  function dbgGroup() {
+    if (!(B && B.setDebug)) return '';
+    var on = !!S.settings.debug;
+    return '<div class="set-group">' +
+      '<div class="set-row"><div class="g"><div class="t">诊断日志</div>' +
+      '<div class="d">复现问题前先打开：把录音、识别、回放、网络请求的每一步都记进本机文件，' +
+      '关闭时保存。<b>默认关闭</b>；只记状态与尺寸，不记录音内容，也不记 API Key。</div></div>' +
+      '<div class="switch' + (on ? ' on' : '') + '" data-tog="debug"></div></div>' +
+      '<div class="set-row" style="border:0"><button class="mini" id="btnExportLog">导出日志</button>' +
+      '<span class="set-tip" id="dbgInfoTip">' + dbgInfoText() + '</span></div>' +
+      '<div class="set-row" style="border:0"><span class="set-tip">' +
+      '导出会打开系统分享面板，可存到「文件」App；也可以在「文件」App → 我的 iPhone/iPad → ' +
+      'ICAO900 OPI → debug 里直接取。</span></div></div>';
+  }
+
   function copyText(t) {
     try {
       var ta = document.createElement('textarea');
@@ -2109,6 +2247,30 @@
       toast(on ? '云端转写已开启，识别失败时才会调用' : '云端转写已关闭，只在设备上识别');
     } else if (k === 'chat') {
       toast(on ? '模拟对话已开启，将调用云端模型' : '模拟对话已关闭，不会联网');
+    } else if (k === 'debug') {
+      /* 开：先开原生日志再把前端环境写进去；关：先写停止标记再落盘，
+         顺序反了会丢掉最后几行（或让"停止"标记写不进去）。 */
+      if (on) {
+        DBG_ON = true;
+        try { if (B && B.setDebug) B.setDebug(true); } catch (e) {}
+        var dev = '';
+        try { dev = (B && B.deviceInfo) ? B.deviceInfo() : ''; } catch (e) {}
+        dbg('APP', '=== 前端开始记录 === v' + (VER || '?') + ' · ' + dev +
+          ' · ' + (window.screen ? (screen.width + '×' + screen.height) : '?') +
+          ' · dpr=' + (window.devicePixelRatio || 1) +
+          ' · ' + (navigator.userAgent || ''));
+        dbg('SET', 'settings=' + JSON.stringify({
+          asr: S.settings.asr, ai: !!S.settings.ai, aiModel: S.settings.aiModel,
+          chat: !!S.settings.chat, chatModel: S.settings.chatModel,
+          localAsr: !!S.settings.localAsr, rate: S.settings.rate
+        }));
+        toast('诊断日志已开始记录，复现问题后再来关闭');
+      } else {
+        dbg('APP', '=== 前端停止记录 ===');
+        DBG_ON = false;
+        try { if (B && B.setDebug) B.setDebug(false); } catch (e) {}
+        toast('诊断日志已停止并保存，可点「导出日志」取走');
+      }
     } else if (k === 'localAsr') {
       if (on) {
         if (!localUsable()) {
@@ -2236,6 +2398,7 @@
       ' 句 · 考试 ' + S.exams.length + ' 次</div></div></div></div>';
 
     html += recDiagGroup();
+    html += dbgGroup();
 
     html += '<div class="set-group"><div class="set-row" style="border:0">' +
       '<button class="btn-danger" id="btnReset">重置全部数据</button></div></div>' +
@@ -2307,6 +2470,14 @@
     };
     var tai = $('#btnTestAi');
     if (tai) tai.onclick = testAsr;
+    /* 诊断日志：进设置时刷一次状态（原生可能在后台写了不少行），导出走系统分享面板 */
+    if (B && B.setDebug) {
+      try { B.debugInfo(); } catch (e) {}
+      var bx = $('#btnExportLog');
+      if (bx) bx.onclick = function () {
+        try { B.exportLog(); } catch (e) { toast('导出失败'); }
+      };
+    }
     ['aiBase', 'aiModel', 'aiKey'].forEach(function (id) {
       var inp = $('#' + id);
       if (!inp) return;
@@ -2348,7 +2519,8 @@
             theme: 'auto',
             ai: false, aiBase: 'https://api.openai.com/v1', aiModel: 'whisper-1', aiKey: '',
             localAsr: false,
-            chatBase: 'https://api.openai.com/v1', chatModel: 'gpt-4o-mini', chatKey: ''
+            chatBase: 'https://api.openai.com/v1', chatModel: 'gpt-4o-mini', chatKey: '',
+            debug: false
           };
           syncAi(); syncAsrMode();
           toast('已恢复到初始状态');
@@ -3039,6 +3211,8 @@
       N.onChat({ ok: false, tag: 'score:' + oc.i, msg: '云端模型开关已关闭' });
       return;
     }
+    dbg('CHAT', 'score req q=' + oc.i + ' msgs=' + messages.length +
+      ' model=' + S.settings.chatModel);
     C.chat(JSON.stringify(messages), S.settings.chatBase, S.settings.chatModel,
       S.settings.chatKey, 0.2, 'score:' + oc.i);
   }
@@ -3156,6 +3330,7 @@
       N.onChat({ ok: false, tag: 'final', msg: '云端模型开关已关闭，未生成总评' });
       return;
     }
+    dbg('CHAT', 'final req msgs=' + messages.length + ' model=' + S.settings.chatModel);
     C.chat(JSON.stringify(messages), S.settings.chatBase, S.settings.chatModel,
       S.settings.chatKey, 0.5, 'final');
   }
@@ -3231,13 +3406,12 @@
     $('#app').onclick = function (e) {
       var b = e.target.closest('[data-play]');
       if (b) {
-        stopRecAudio();
-        var au = new Audio(b.getAttribute('data-play'));
-        S.recAudio = au;
+        /* 走统一的 playWav：iOS 上是原生 AVAudioPlayer，安卓是 <audio> 直读 */
         b.classList.add('playing');
-        au.onended = function () { b.classList.remove('playing'); if (S.recAudio === au) stopRecAudio(); };
-        au.onerror = function () { toast('录音文件已不存在'); b.classList.remove('playing'); };
-        au.play().catch(function () { toast('回放失败'); });
+        playWav(b.getAttribute('data-play'), {
+          end: function () { b.classList.remove('playing'); },
+          fail: function () { b.classList.remove('playing'); toast('回放失败'); }
+        });
       }
       var pq = e.target.closest('[data-playq]');
       if (pq) {
@@ -3355,13 +3529,18 @@
       theme: 'auto',
       ai: false, aiBase: 'https://api.openai.com/v1', aiModel: 'whisper-1', aiKey: '',
       localAsr: false,
-      chat: false, chatBase: 'https://api.openai.com/v1', chatModel: 'gpt-4o-mini', chatKey: ''
+      chat: false, chatBase: 'https://api.openai.com/v1', chatModel: 'gpt-4o-mini', chatKey: '',
+      debug: false
     }, load(K_SET, {}));
 
     /* 主题尽早生效（index.html 里已按 localStorage 预置过一次，这里用合并后的设置校正），
        并挂上"跟随系统"的监听 */
     applyTheme();
     watchSystemTheme();
+
+    /* 诊断日志：上次开着就继续记（原生会另开一个会话文件，旧文件保留） */
+    DBG_ON = !!S.settings.debug;
+    if (DBG_ON && B && B.setDebug) { try { B.setDebug(true); } catch (e) {} }
 
     fetch('data.json').then(function (r) { return r.json(); }).then(function (d) {
       S.data = d;

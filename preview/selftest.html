@@ -444,6 +444,29 @@ async function run() {
   await wait(350);
   ok('可以直接关闭（不再弹警告）', !d.querySelector('[data-tog="ai"]').classList.contains('on'));
 
+  // 13) 诊断日志：默认关闭；开→埋点送进原生；关→落盘；导出调原生
+  var cw = f.contentWindow;          // mock 桥的全局量在 iframe 里
+  var swDbg = d.querySelector('[data-tog="debug"]');
+  ok('设置页有诊断日志开关（默认关闭）', !!swDbg && !swDbg.classList.contains('on'));
+  ok('诊断日志说明不记录音内容、不记 Key',
+     /不记录音内容/.test(d.body.innerText) && /API Key/.test(d.body.innerText));
+  swDbg.click();
+  await wait(320);
+  ok('打开后原生收到 setDebug(true)', cw.__dbg === true);
+  ok('打开后有埋点送进原生', (cw.__logN || 0) > 0, 'logN=' + cw.__logN);
+  ok('开关状态已落盘（debug）',
+     JSON.parse(localStorage.getItem('icao900.settings') || '{}').debug === true);
+  var bxL = d.querySelector('#btnExportLog');
+  ok('有「导出日志」按钮', !!bxL);
+  if (bxL) { bxL.click(); await wait(300); }
+  ok('点导出会调原生 exportLog', cw.__exported === 1);
+  d.querySelector('[data-tog="debug"]').click();
+  await wait(320);
+  ok('关闭后原生收到 setDebug(false)', cw.__dbg === false);
+  ok('关闭后状态栏显示已保存',
+     /已保存/.test(d.querySelector('#dbgInfoTip').innerText),
+     d.querySelector('#dbgInfoTip') ? d.querySelector('#dbgInfoTip').innerText.slice(0, 40) : 'no tip');
+
   d.querySelector('#btnReset').click();
   await wait(200);
   d.querySelector('#sheetBody .ok').click();

@@ -75,6 +75,12 @@ bash ios/build_ios.sh          # → ios/dist/ICAO900-OPI-ios-<版本>.ipa
 - **iPad 全尺寸适配**：`Info.plist` 的 `UIDeviceFamily` 已含 iPad，`@media` 在 720 / 1100 / 1300pt
   三档逐级放宽（章节 3~4 列、内容限宽居中）；iPadOS 26 窗口化后可任意拖拽尺寸
 - 其余功能（900 句、OPI 卡片、考官双嗓音 TTS、模拟对话六维评分 + ICAO 等级）与 Android 版一致
+- **录音回放由原生播放**（`AVAudioPlayer`）：`WKWebView` 对 `app://` 自定义 scheme 的支持不完整，
+  网页 `<audio>` 会把未压缩 wav 判成不可播放；改走 base64 + `data:` 又受「必须处于用户手势内」限制。
+  直接原生播放绕开这两层（`PROJECT.md` 14.1）
+- **设置页有「诊断日志」开关**（默认关闭）：打开后把桥调用、录音参数、识别结果、回放状态逐条写进
+  `Documents/debug/*.log`，关闭时保存，「导出日志」可存到「文件」App。
+  只记状态与尺寸，不记录音内容，API Key 只记长度（`PROJECT.md` 14.2）
 
 ## 云端大模型功能（默认全部关闭）
 

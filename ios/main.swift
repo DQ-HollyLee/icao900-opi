@@ -46,6 +46,7 @@ final class ViewController: UIViewController, WKScriptMessageHandler, WKNavigati
     var webView: WKWebView!
     var turn: TurnEngine!
     var chatClient: ChatClient!
+    var recPlayer: RecPlayer!
     private var schemeHandler: AssetSchemeHandler!
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
@@ -76,6 +77,7 @@ final class ViewController: UIViewController, WKScriptMessageHandler, WKNavigati
 
         turn = TurnEngine(self)
         chatClient = ChatClient(self)
+        recPlayer = RecPlayer(self)
 
         // 只允许 app:// 内部导航
         webView.load(URLRequest(url: URL(string: "app://local/index.html")!))
@@ -89,7 +91,10 @@ final class ViewController: UIViewController, WKScriptMessageHandler, WKNavigati
             name: UIApplication.willResignActiveNotification, object: nil)
     }
 
-    @objc private func onResignActive() { turn.hardStop() }
+    @objc private func onResignActive() {
+        turn.hardStop()
+        Diag.shared.flush()          // 切后台前把没刷盘的日志落下去
+    }
 
     private func requestPermissions() {
         let sess = AVAudioSession.sharedInstance()
@@ -142,8 +147,14 @@ final class ViewController: UIViewController, WKScriptMessageHandler, WKNavigati
             startTurn: function (ms) { nb('startTurn', [ms]); },
             stopTurn: function () { nb('stopTurn'); },
             recB64: function (n) { nb('recB64', [n]); },
+            playRec: function (n) { nb('playRec', [n]); },
+            stopRec: function () { nb('stopRec'); },
             cancelTurn: function () { nb('cancelTurn'); },
-            aiTranscribe: function (u) { nb('aiTranscribe', [u]); }
+            aiTranscribe: function (u) { nb('aiTranscribe', [u]); },
+            setDebug: function (v) { nb('setDebug', [v]); },
+            debugInfo: function () { nb('debugInfo'); },
+            exportLog: function () { nb('exportLog'); },
+            log: function (tag, msg) { nb('log', [tag, msg]); }
           };
           window.ICAOChat = {
             isBusy: function () { return window.__chatBusy === true; },
@@ -174,6 +185,8 @@ final class ViewController: UIViewController, WKScriptMessageHandler, WKNavigati
             return 0
         }
 
+        logBridge(m, a)
+
         switch m {
         case "ready":           js("Host.onReady&&Host.onReady()")
         case "setAsrEnabled":   turn.asrEnabled = bool(0)
@@ -188,6 +201,17 @@ final class ViewController: UIViewController, WKScriptMessageHandler, WKNavigati
         case "cancelTurn":      turn.cancel()
         case "aiTranscribe":    turn.aiTranscribe(str(0))
         case "recB64":          turn.sendRecB64(str(0))
+        case "playRec":         recPlayer.play(str(0))
+        case "stopRec":         recPlayer.stop()
+        case "log":             Diag.shared.log(str(0), str(1))
+        case "debugInfo":       js("Host.onDebug&&Host.onDebug(\(json(Diag.shared.info())))")
+        case "setDebug":
+            if bool(0) {
+                js("Host.onDebug&&Host.onDebug(\(json(Diag.shared.enable())))")
+            } else {
+                js("Host.onDebug&&Host.onDebug(\(json(Diag.shared.disable())))")
+            }
+        case "exportLog":       exportLogs()
         case "chat":            chatClient.chat(str(0), base: str(1), model: str(2),
                                                 key: str(3), temp: dbl(4), tag: str(5))
         default: break
@@ -195,6 +219,45 @@ final class ViewController: UIViewController, WKScriptMessageHandler, WKNavigati
     }
 
     // MARK: 导航限制
+
+    /// 每条桥调用进日志（Key 只记长度，不进明文）
+    private func logBridge(_ m: String, _ a: [Any]) {
+        guard Diag.shared.isOn else { return }
+        if m == "setAi" {
+            let enabled = (a.first as? NSNumber)?.stringValue ?? "?"
+            let keyLen = a.count > 3 ? "\(a[3])".count : 0
+            Diag.shared.log("JS", "setAi enabled=" + enabled + " nargs=\(a.count)"
+                            + " keyLen=\(keyLen) base=" + (a.count > 1 ? "\(a[1])" : "-"))
+            return
+        }
+        Diag.shared.log("JS", m + " " + Diag.brief(a))
+    }
+
+    /// 导出日志：系统分享面板，可存到「文件」App / AirDrop / 发微信
+    private func exportLogs() {
+        let files = Diag.shared.recentFiles(limit: 5)
+        guard !files.isEmpty else {
+            let o: [String: Any] = ["ok": false, "msg": "还没有日志文件，先打开诊断日志录一段"]
+            js("Host.onLogExport&&Host.onLogExport(\(json(o)))")
+            return
+        }
+        Diag.shared.flush()
+        var top: UIViewController = self
+        while let p = top.presentedViewController { top = p }
+        let av = UIActivityViewController(activityItems: files, applicationActivities: nil)
+        av.completionWithItemsHandler = { [weak self] (_, done, _, err) in
+            let o: [String: Any] = ["ok": err == nil && done,
+                                    "msg": err?.localizedDescription ?? (done ? "" : "已取消"),
+                                    "files": files.count]
+            self?.js("Host.onLogExport&&Host.onLogExport(\(json(o)))")
+        }
+        if let pop = av.popoverPresentationController {
+            pop.sourceView = top.view
+            pop.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 1, height: 1)
+            pop.permittedArrowDirections = []
+        }
+        DispatchQueue.main.async { top.present(av, animated: true, completion: nil) }
+    }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
@@ -360,6 +423,338 @@ func json(_ obj: Any) -> String {
     return String(data: d, encoding: .utf8) ?? "{}"
 }
 
+// MARK: - 录音目录（TurnEngine 写、RecPlayer 读，共用一份）
+
+func recDirectory() -> URL {
+    let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+    let d = docs.appendingPathComponent("rec")
+    if !FileManager.default.fileExists(atPath: d.path) {
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+    }
+    return d
+}
+
+// MARK: - 诊断日志
+//
+// 设置页的「诊断日志」开关：打开后把桥调用、录音、识别、回放、网络请求逐行
+// 记进 Documents/debug/opi-<时间>.log；关掉时补一行汇总并关闭文件。
+// 「导出日志」用系统分享面板存到「文件」App 或直接发出去。
+// 只记状态与尺寸，不记录音内容；API Key 只记长度。
+
+final class Diag: @unchecked Sendable {
+    static let shared = Diag()
+
+    private let lock = NSLock()
+    private var on = false
+    private var fh: FileHandle?
+    private var fileName = ""
+    private var pend = [String]()
+    private var lines = 0
+    private var bytes = 0
+    private var errors = 0
+    private var full = false
+    private var t0 = Date()
+    private var began = Date()
+    private var lastFlush = Date()
+    private static let maxBytes = 4 * 1024 * 1024
+    private static let keepFiles = 6
+
+    var isOn: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return on
+    }
+
+    private func dir() -> URL {
+        let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+        let d = base.appendingPathComponent("debug")
+        if !FileManager.default.fileExists(atPath: d.path) {
+            try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        }
+        return d
+    }
+
+    private static func stampName() -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        return f.string(from: Date())
+    }
+
+    private static func appVer() -> String {
+        let v = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "?"
+        let b = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "?"
+        return v + "(" + b + ")"
+    }
+
+    /// 当前音频会话/路由：回放没声音时，"是不是走了听筒、音量是不是 0" 一眼能看出来
+    static func route() -> String {
+        let s = AVAudioSession.sharedInstance()
+        let outs = s.currentRoute.outputs.map { $0.portType.rawValue + "/" + $0.portName }
+        let name = outs.isEmpty ? "-" : outs.joined(separator: ",")
+        return "cat=" + s.category.rawValue + " vol=" + String(format: "%.2f", s.outputVolume) + " out=" + name
+    }
+
+    func enable() -> [String: Any] {
+        lock.lock()
+        if on { let i = infoLocked(); lock.unlock(); return i }
+        let name = "opi-" + Diag.stampName() + ".log"
+        let u = dir().appendingPathComponent(name)
+        _ = FileManager.default.createFile(atPath: u.path, contents: nil)
+        fh = FileHandle(forWritingAtPath: u.path)
+        fileName = name
+        pend.removeAll()
+        lines = 0; bytes = 0; errors = 0; full = false
+        t0 = Date(); began = Date(); lastFlush = Date()
+        on = true
+
+        logLocked("APP", "=== 诊断日志开始 ===")
+        logLocked("APP", "版本 " + Diag.appVer() + " · iOS " + UIDevice.current.systemVersion
+                          + " · " + UIDevice.current.model)
+        logLocked("APP", "设备 " + UIDevice.current.name)
+        logLocked("APP", "屏幕 " + "\(Int(UIScreen.main.bounds.width))×\(Int(UIScreen.main.bounds.height))"
+                          + " @" + "\(Int(UIScreen.main.scale))x")
+        logLocked("APP", "语言 " + (Locale.preferredLanguages.first ?? "?")
+                          + " · 时区 " + TimeZone.current.identifier)
+        logLocked("APP", "音频 " + Diag.route())
+        flushLocked()
+        pruneLocked()
+        let i = infoLocked()
+        lock.unlock()
+        return i
+    }
+
+    func disable() -> [String: Any] {
+        lock.lock()
+        if !on { let i = infoLocked(); lock.unlock(); return i }
+        let secs = Int(Date().timeIntervalSince(began))
+        logLocked("APP", "=== 诊断日志结束：共 " + "\(lines + pend.count) 行 · "
+                          + "\(bytes) 字节 · 错误 \(errors) 条 · 记录 \(secs) 秒 ===")
+        on = false
+        flushLocked()
+        try? fh?.close()
+        fh = nil
+        let i = infoLocked()
+        lock.unlock()
+        return i
+    }
+
+    func log(_ tag: String, _ msg: String) {
+        lock.lock()
+        if !on || full { lock.unlock(); return }
+        logLocked(tag, msg)
+        let need = pend.count >= 40 || Date().timeIntervalSince(lastFlush) > 0.8
+        // 采集回调里也会打点，不能每条都落盘；错误行立刻刷，保证崩溃前也在文件里
+        if need || tag.hasPrefix("ERR") { flushLocked() }
+        lock.unlock()
+    }
+
+    private func logLocked(_ tag: String, _ msg: String) {
+        let ms = Int(Date().timeIntervalSince(t0) * 1000)
+        var m = msg.replacingOccurrences(of: "\n", with: " ⏎ ")
+        if m.count > 1500 { m = String(m.prefix(1500)) + "…(截断)" }
+        pend.append("+" + "\(ms)" + "ms [" + tag + "] " + m)
+        if tag.hasPrefix("ERR") { errors += 1 }
+    }
+
+    private func flushLocked() {
+        lastFlush = Date()
+        guard let f = fh else { pend.removeAll(); return }
+        if pend.isEmpty { return }
+        var s = ""
+        for l in pend { s += l + "\n" }
+        lines += pend.count
+        pend.removeAll()
+        guard let d = s.data(using: .utf8) else { return }
+        bytes += d.count
+        do {
+            try f.write(contentsOf: d)
+            try? f.synchronize()
+        } catch {
+            full = true
+            return
+        }
+        if bytes > Diag.maxBytes && !full {
+            full = true
+            let tip = "+" + "\(Int(Date().timeIntervalSince(t0) * 1000))"
+                + "ms [APP] 日志达到 4MB 上限，后续不再记录\n"
+            if let extra = tip.data(using: .utf8) {
+                try? f.write(contentsOf: extra)
+                bytes += extra.count
+            }
+        }
+    }
+
+    func flush() {
+        lock.lock(); flushLocked(); lock.unlock()
+    }
+
+    private func infoLocked() -> [String: Any] {
+        return ["on": on, "file": fileName, "lines": lines + pend.count,
+                "bytes": bytes, "kb": (bytes + 1023) / 1024, "errs": errors, "full": full]
+    }
+
+    func info() -> [String: Any] {
+        lock.lock(); defer { lock.unlock() }
+        return infoLocked()
+    }
+
+    /// 最近几份日志（新的在前），导出时一起交给分享面板
+    func recentFiles(limit: Int) -> [URL] {
+        var all = [URL]()
+        if let list = try? FileManager.default.contentsOfDirectory(
+            at: dir(), includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]) {
+            for u in list where u.pathExtension == "log" { all.append(u) }
+        }
+        all.sort { a, b in
+            let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey])
+                .contentModificationDate) ?? Date.distantPast
+            let db2 = (try? b.resourceValues(forKeys: [.contentModificationDateKey])
+                .contentModificationDate) ?? Date.distantPast
+            return da > db2
+        }
+        if all.count > limit { all = Array(all.prefix(limit)) }
+        return all
+    }
+
+    /// 只留最近 keepFiles 份，免得 Documents 越攒越大
+    private func pruneLocked() {
+        let all = recentFiles(limit: 200)
+        if all.count <= Diag.keepFiles { return }
+        for u in all.dropFirst(Diag.keepFiles) {
+            try? FileManager.default.removeItem(at: u)
+        }
+    }
+
+    /// 桥参数摘要：每项截断到 120 字，避免一条 chat 就把整段对话塞进日志
+    static func brief(_ a: [Any]) -> String {
+        var out = [String]()
+        for v in a {
+            var s: String
+            if let x = v as? Bool { s = x ? "true" : "false" }
+            else if let x = v as? String { s = x }
+            else if let x = v as? NSNumber { s = x.stringValue }
+            else { s = "\(v)" }
+            s = s.replacingOccurrences(of: "\n", with: " ")
+            if s.count > 120 { s = String(s.prefix(120)) + "…" }
+            out.append(s.isEmpty ? "''" : s)
+        }
+        return out.joined(separator: " | ")
+    }
+}
+
+// MARK: - 录音回放（AVAudioPlayer）
+//
+// 为什么不再用网页里的 <audio>：
+//   1) WKWebView 对 app:// 自定义 scheme 不给 Range，未压缩 wav 被判成不可播放；
+//   2) 改成 base64 + data URL 之后，play() 又必须落在「用户手势」的调用栈里，
+//      而 base64 是异步回到前端的，手势早已失效 → 仍然间歇性「回放失败」。
+// 原生播放既不看手势，也不经过 WebKit 的媒体栈，是这条链路上唯一稳的写法。
+
+final class RecPlayer: NSObject, AVAudioPlayerDelegate {
+    private weak var vc: ViewController?
+    private var player: AVAudioPlayer?
+    private var current = ""
+
+    init(_ vc: ViewController) {
+        self.vc = vc
+        super.init()
+    }
+
+    private var js: (String) -> Void { return { [weak self] code in self?.vc?.js(code) } }
+
+    func play(_ name: String) {
+        let safe = (name as NSString).lastPathComponent
+        stop()
+        guard !safe.isEmpty, !safe.contains(".."), safe.hasSuffix(".wav") else {
+            Diag.shared.log("ERR-PLAY", "文件名不合法 name=" + name)
+            emit(ok: false, name: name, err: "录音文件名不合法", dur: 0)
+            return
+        }
+        let f = recDirectory().appendingPathComponent(safe)
+        guard let data = try? Data(contentsOf: f) else {
+            Diag.shared.log("ERR-PLAY", "读不到文件 " + safe)
+            emit(ok: false, name: safe, err: "录音文件不存在（可能已被清理）", dur: 0)
+            return
+        }
+        let head = data.prefix(12).map { String(format: "%02X", $0) }.joined(separator: " ")
+        Diag.shared.log("PLAY", "name=" + safe + " bytes=\(data.count) head=[" + head + "]")
+        guard data.count > 44 else {
+            emit(ok: false, name: safe, err: "录音文件是空的（\(data.count) 字节）", dur: 0)
+            return
+        }
+        let riff = String(data: data.subdata(in: 0..<4), encoding: .ascii) ?? ""
+        let wave = String(data: data.subdata(in: 8..<12), encoding: .ascii) ?? ""
+        guard riff == "RIFF", wave == "WAVE" else {
+            Diag.shared.log("ERR-PLAY", "WAV 头异常 riff=" + riff + " wave=" + wave)
+            emit(ok: false, name: safe, err: "录音文件头损坏（不是 WAV）", dur: 0)
+            return
+        }
+        let sess = AVAudioSession.sharedInstance()
+        do { try sess.setActive(true) } catch {
+            Diag.shared.log("ERR-PLAY", "会话激活失败 " + error.localizedDescription)
+        }
+        do {
+            let p = try AVAudioPlayer(data: data)
+            p.delegate = self
+            p.volume = 1.0
+            p.prepareToPlay()
+            let started = p.play()
+            Diag.shared.log("PLAY", "dur=" + String(format: "%.2f", p.duration) + "s play="
+                            + (started ? "1" : "0") + " " + Diag.route())
+            guard started else {
+                emit(ok: false, name: safe, err: "系统拒绝播放（可能被其他音频占用）", dur: 0)
+                return
+            }
+            player = p
+            current = safe
+            emit(ok: true, name: safe, err: "", dur: Int(p.duration * 1000))
+        } catch {
+            Diag.shared.log("ERR-PLAY", "AVAudioPlayer 初始化失败 " + error.localizedDescription)
+            emit(ok: false, name: safe, err: "无法解码这段录音：" + error.localizedDescription, dur: 0)
+        }
+    }
+
+    func stop() {
+        guard let p = player else { return }
+        let ms = Int(p.currentTime * 1000)
+        let n = current
+        p.stop()
+        player = nil
+        current = ""
+        Diag.shared.log("PLAY", "stop name=" + n + " at=\(ms)ms")
+        emitEnd(name: n, ms: ms)
+    }
+
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        let n = current
+        let ms = Int(player.duration * 1000)
+        self.player = nil
+        current = ""
+        Diag.shared.log("PLAY", "finished name=" + n + " ok=" + (flag ? "1" : "0") + " dur=\(ms)ms")
+        emitEnd(name: n, ms: ms)
+    }
+
+    func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        let n = current
+        Diag.shared.log("ERR-PLAY", "decode name=" + n + " "
+                        + (error?.localizedDescription ?? "-"))
+        self.player = nil
+        current = ""
+        emit(ok: false, name: n, err: "解码出错", dur: 0)
+    }
+
+    private func emit(ok: Bool, name: String, err: String, dur: Int) {
+        let o: [String: Any] = ["ok": ok, "name": name, "err": err, "dur": dur]
+        js("Host.onRecPlay&&Host.onRecPlay(\(json(o)))")
+    }
+
+    private func emitEnd(name: String, ms: Int) {
+        let o: [String: Any] = ["name": name, "ms": ms]
+        js("Host.onRecPlayEnd&&Host.onRecPlayEnd(\(json(o)))")
+    }
+}
+
 // MARK: - 录音回合引擎（对应 Android TurnController）
 
 final class TurnEngine {
@@ -453,6 +848,9 @@ final class TurnEngine {
         asrGot = !asrEnabled    // 不识别才视为已完成；识别与否由下面 startRecording 决定
 
         js("Host.onTurnStart&&Host.onTurnStart()")
+        Diag.shared.log("REC", "start seq=" + "\(mySeq)" + " exp=" + "\(Int(expectedMs))"
+                        + "ms asr=" + (asrEnabled ? "1" : "0") + " ai=" + (aiEnabled ? "1" : "0")
+                        + " autoStop=" + (autoStop ? "1" : "0") + " clip=" + (clipName ?? "-"))
         startRecording(mySeq)
     }
 
@@ -506,6 +904,9 @@ final class TurnEngine {
             "err": errMsg
         ]
         js("Host.onRecord&&Host.onRecord(\(json(o)))")
+        Diag.shared.log("REC", "stop seq=" + "\(seq)" + " url=" + (urlStr.isEmpty ? "-" : urlStr)
+                        + " ms=" + "\(Int(ms))" + " samples=" + "\(data.count)"
+                        + " tap=" + "\(tapCount)" + " err=" + (errMsg.isEmpty ? "-" : errMsg))
 
         // 识别结果迟迟不来时兜底通知前端（endAudio 后最多再等 5s 出 final，这里留 6s）
         if asrEnabled && !aiEnabled {
@@ -589,6 +990,8 @@ final class TurnEngine {
         }
         // 把真实采集格式回报给前端（设置页「录音诊断」用得上）
         js("Host.onDiag&&Host.onDiag(\(json(["inRate": Int(inRate), "inCh": inCh, "tap": 0])))")
+        Diag.shared.log("REC", "engine on inRate=" + "\(Int(inRate))" + " inCh=" + "\(inCh)"
+                        + " asr=" + (recRequest == nil ? "0" : "1"))
     }
 
     private func stopRecording() {
@@ -740,6 +1143,8 @@ final class TurnEngine {
             }
             guard let e = error else { return }
             let code = (e as NSError).code
+            Diag.shared.log("ASR", "err code=" + "\(code)" + " onDevice=" + (onDevice ? "1" : "0")
+                            + " " + e.localizedDescription)
             // 设备端失败（含 203/216 这类被系统直接取消的情况）→ 换在线重试一次。
             // 只有录音还在进行时才切换，避免用户主动停止时的 cancel 被误判。
             if onDevice && !self.asrTriedOnline && self.recording {
@@ -777,6 +1182,8 @@ final class TurnEngine {
     }
 
     private func emitAsr(ok: Bool, text: String, msg: String) {
+        Diag.shared.log("ASR", "ok=" + (ok ? "1" : "0") + " len=" + "\(text.count)"
+                        + " text=" + text + " msg=" + (msg.isEmpty ? "-" : msg))
         let o: [String: Any] = [
             "ok": ok,
             "text": text,
@@ -816,6 +1223,8 @@ final class TurnEngine {
     }
 
     private func emitAi(ok: Bool, text: String, msg: String, name: String) {
+        Diag.shared.log("AI-ASR", "ok=" + (ok ? "1" : "0") + " name=" + name
+                        + " len=\(text.count)" + " msg=" + (msg.isEmpty ? "-" : msg))
         let o: [String: Any] = ["ok": ok, "text": text, "msg": msg, "ai": true, "name": name]
         js("Host.onAiAsr&&Host.onAiAsr(\(json(o)))")
     }
@@ -834,6 +1243,7 @@ final class TurnEngine {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let data = (try? Data(contentsOf: f)) ?? Data()
             let b64 = data.base64EncodedString()
+            Diag.shared.log("B64", "name=" + safe + " bytes=\(data.count) b64=\(b64.count)")
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.js("Host.onRecB64&&Host.onRecB64(\(json(["name": safe, "b64": b64])))")
@@ -844,12 +1254,7 @@ final class TurnEngine {
     // MARK: 录音清理（对应 Android prune / trimRecDir）
 
     private func recDir() -> URL {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-        let d = docs.appendingPathComponent("rec")
-        if !FileManager.default.fileExists(atPath: d.path) {
-            try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
-        }
-        return d
+        return recDirectory()
     }
 
     /// 只保留指定会话 id 的录音，其余 {prefix}* 的删掉

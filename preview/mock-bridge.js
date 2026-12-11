@@ -29,6 +29,39 @@
       }, 150);
     },
     cancelTurn: function () { clearTimeout(window.__turnTimer); },
+    /* 诊断日志：只记录调用，回一个像样的状态，供设置页自测 */
+    setDebug: function (v) {
+      window.__dbg = !!v;
+      window.__dbgFile = 'opi-mock.log';      // 原生即使关闭也保留文件名
+      setTimeout(function () {
+        Host.onDebug && Host.onDebug({
+          on: !!v, file: 'opi-mock.log', lines: 12, bytes: 2048, kb: 2, errs: v ? 0 : 1
+        });
+      }, 60);
+    },
+    debugInfo: function () {
+      setTimeout(function () {
+        Host.onDebug && Host.onDebug({
+          on: !!window.__dbg, file: window.__dbgFile || '',
+          lines: 12, bytes: 2048, kb: 2, errs: 0
+        });
+      }, 60);
+    },
+    exportLog: function () {
+      window.__exported = (window.__exported || 0) + 1;
+      setTimeout(function () { Host.onLogExport && Host.onLogExport({ ok: true }); }, 60);
+    },
+    log: function (tag, msg) {
+      window.__logN = (window.__logN || 0) + 1;
+      window.__lastLog = tag + ' ' + msg;
+    },
+    playRec: function (n) {
+      window.__played = n;
+      setTimeout(function () {
+        Host.onRecPlay && Host.onRecPlay({ ok: true, name: n, err: '', dur: 2600 });
+      }, 40);
+    },
+    stopRec: function () {},
     /* 假 AI 转写：模拟网络延迟后回一段像样的回答 */
     aiTranscribe: function (url) {
       setTimeout(function () {
