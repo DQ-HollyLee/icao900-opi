@@ -39,9 +39,9 @@ def to_app_level(lo, hi):
     return 4
 
 
-def build(entries_path):
+def build(entries_path, base_path=None):
     E = json.load(open(entries_path, encoding='utf-8'))['entries']
-    D = json.load(open(DATA, encoding='utf-8'))['items']
+    D = json.load(open(base_path or DATA, encoding='utf-8'))['items']
 
     by_num = collections.defaultdict(list)
     for e in E:
@@ -118,7 +118,8 @@ def build(entries_path):
 
 
 def main(argv):
-    rows = build(argv[1])
+    base = argv[argv.index('--against') + 1] if '--against' in argv else None
+    rows = build(argv[1], base)
     csv_path = None
     if '--csv' in argv:
         csv_path = argv[argv.index('--csv') + 1]

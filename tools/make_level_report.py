@@ -7,6 +7,7 @@
 import collections
 import html
 import json
+import re
 import sys
 
 sys.path.insert(0, 'tools')
@@ -29,7 +30,8 @@ def ev_text(evs):
 
 
 def main(argv):
-    rows = build(argv[1])
+    base = argv[argv.index('--against') + 1] if '--against' in argv else None
+    rows = build(argv[1], base)
     out_path = argv[2]
 
     bad = [r for r in rows if r['kind'] in ('official', 'text') and r['it']['lv'] != r['want']]
@@ -48,10 +50,13 @@ def main(argv):
         evs = r['ev']
         guide = html.escape(evs[0][0]['en']) if evs else ''
         sim = max((s for _, s in evs), default=0)
-        # 官方原文与 App 英文不同时，折行显示，便于肉眼核对措辞
+        # 官方原文与 App 英文实质不同时（忽略标点/空格），折行显示，便于肉眼核对措辞
         alt = ''
-        if guide and sim < 0.999:
-            alt = '<div class="g">↳ ' + guide + '</div>'
+        if guide:
+            a_txt = re.sub(r'[^a-z0-9]+', ' ', it['en'].lower()).strip()
+            g_txt = re.sub(r'[^a-z0-9]+', ' ', evs[0][0]['en'].lower()).strip()
+            if a_txt != g_txt:
+                alt = '<div class="g">↳ ' + guide + '</div>'
         body.append(
             '<tr class="%s" data-n="%d" data-lv="%d" data-v="%s">'
             '<td class="n">%d</td>'
@@ -150,7 +155,7 @@ code{background:var(--bg);padding:1px 5px;border-radius:4px}
 <script>
 var btns=document.querySelectorAll('.bar button'),rows=[].slice.call(document.querySelectorAll('tbody tr')),
 q=document.querySelector('input[type=search]'),f='all';
-var m=/[?&]f=(\w+)/.exec(location.search);if(m)f=m[1];
+var m=/[?&]f=([a-z]+)/.exec(location.search);if(m)f=m[1];
 function apply(){
   var s=q.value.trim().toLowerCase();
   rows.forEach(function(tr){
