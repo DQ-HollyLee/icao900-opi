@@ -663,6 +663,16 @@ final class RecPlayer: NSObject, AVAudioPlayerDelegate {
 
     private var js: (String) -> Void { return { [weak self] code in self?.vc?.js(code) } }
 
+    /// 刚录完那一段的 WAV 字节（内存副本）。
+    /// 回放的兜底：万一沙盒里的文件读不到（被清理 / 保护属性 / 名称不一致），
+    /// 这一段仍然能放出来，用户不会又看到「回放失败」。
+    private var lastWavName = ""
+    private var lastWavData: Data?
+
+    func cachedWav(_ name: String) -> Data? {
+        return name == lastWavName ? lastWavData : nil
+    }
+
     func play(_ name: String) {
         let safe = (name as NSString).lastPathComponent
         stop()
@@ -672,13 +682,32 @@ final class RecPlayer: NSObject, AVAudioPlayerDelegate {
             return
         }
         let f = recDirectory().appendingPathComponent(safe)
-        guard let data = try? Data(contentsOf: f) else {
-            Diag.shared.log("ERR-PLAY", "读不到文件 " + safe)
+        let exists = FileManager.default.fileExists(atPath: f.path)
+        let mem = vc?.turn.cachedWav(safe)
+        var data: Data?
+        var src = "file"
+        if exists, let d = try? Data(contentsOf: f) {
+            data = d
+        } else if let m = mem {
+            data = m
+            src = "mem"
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: recDirectory().path)) ?? []
+            Diag.shared.log("ERR-PLAY", "文件读不到，改用内存副本 " + f.path
+                            + " exists=" + (exists ? "1" : "0")
+                            + " dir=[" + names.joined(separator: ",") + "]")
+        } else {
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: recDirectory().path)) ?? []
+            Diag.shared.log("ERR-PLAY", "读不到 " + f.path + " exists=" + (exists ? "1" : "0")
+                            + " dir=[" + names.joined(separator: ",") + "]")
             emit(ok: false, name: safe, err: "录音文件不存在（可能已被清理）", dur: 0)
             return
         }
+        guard let data = data else {
+            emit(ok: false, name: safe, err: "录音文件读不出来", dur: 0)
+            return
+        }
         let head = data.prefix(12).map { String(format: "%02X", $0) }.joined(separator: " ")
-        Diag.shared.log("PLAY", "name=" + safe + " bytes=\(data.count) head=[" + head + "]")
+        Diag.shared.log("PLAY", "name=" + safe + " src=" + src + " bytes=\(data.count) head=[" + head + "]")
         guard data.count > 44 else {
             emit(ok: false, name: safe, err: "录音文件是空的（\(data.count) 字节）", dur: 0)
             return
@@ -887,6 +916,8 @@ final class TurnEngine {
                     prunePracticeKeep(file)
                 }
                 trimRecDir(dir)
+                Diag.shared.log("WAV", "after prune " + file.lastPathComponent
+                                + " exists=" + (FileManager.default.fileExists(atPath: file.path) ? "1" : "0"))
             } else {
                 errMsg = "录音写入失败"
             }
@@ -1240,8 +1271,9 @@ final class TurnEngine {
             return
         }
         let f = recDir().appendingPathComponent(safe)
+        let mem = cachedWav(safe)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let data = (try? Data(contentsOf: f)) ?? Data()
+            let data = (try? Data(contentsOf: f)) ?? (mem ?? Data())
             let b64 = data.base64EncodedString()
             Diag.shared.log("B64", "name=" + safe + " bytes=\(data.count) b64=\(b64.count)")
             DispatchQueue.main.async {
@@ -1279,12 +1311,16 @@ final class TurnEngine {
         }
     }
 
-    /// 练习模式：删掉除当前文件外的非考试录音
+    /// 练习模式：删掉除当前文件外的非考试录音。
+    /// 用**文件名**比对，不用 URL 比对 —— `contentsOfDirectory` 返回的 URL
+    /// 与 `appendingPathComponent` 拼出来的 URL 在个别系统上不相等，
+    /// 那样会把刚写好的这一段当"旧录音"删掉（回放就变成"文件不存在"）。
     private func prunePracticeKeep(_ keep: URL) {
         let fm = FileManager.default
+        let keepName = keep.lastPathComponent
         guard let files = try? fm.contentsOfDirectory(at: recDir(),
                                                       includingPropertiesForKeys: nil) else { return }
-        for f in files where f != keep && !f.lastPathComponent.hasPrefix("exam_") {
+        for f in files where f.lastPathComponent != keepName && !f.lastPathComponent.hasPrefix("exam_") {
             try? fm.removeItem(at: f)
         }
     }
@@ -1427,7 +1463,19 @@ final class TurnEngine {
                                              count: dataLen))
             }
         }
-        do { try d.write(to: url); return true } catch { return false }
+        do {
+            try d.write(to: url)
+            // 内存留一份：文件被清理 / 读不到时回放还能用（见 cachedWav）
+            if d.count <= 4 * 1024 * 1024 {
+                lastWavName = url.lastPathComponent
+                lastWavData = d
+            }
+            Diag.shared.log("WAV", "write " + url.lastPathComponent + " bytes=\(d.count) ok=1")
+            return true
+        } catch {
+            Diag.shared.log("ERR-WAV", "写盘失败 " + url.path + " · " + error.localizedDescription)
+            return false
+        }
     }
 }
 
