@@ -663,16 +663,6 @@ final class RecPlayer: NSObject, AVAudioPlayerDelegate {
 
     private var js: (String) -> Void { return { [weak self] code in self?.vc?.js(code) } }
 
-    /// 刚录完那一段的 WAV 字节（内存副本）。
-    /// 回放的兜底：万一沙盒里的文件读不到（被清理 / 保护属性 / 名称不一致），
-    /// 这一段仍然能放出来，用户不会又看到「回放失败」。
-    private var lastWavName = ""
-    private var lastWavData: Data?
-
-    func cachedWav(_ name: String) -> Data? {
-        return name == lastWavName ? lastWavData : nil
-    }
-
     func play(_ name: String) {
         let safe = (name as NSString).lastPathComponent
         stop()
@@ -683,7 +673,8 @@ final class RecPlayer: NSObject, AVAudioPlayerDelegate {
         }
         let f = recDirectory().appendingPathComponent(safe)
         let exists = FileManager.default.fileExists(atPath: f.path)
-        let mem = vc?.turn.cachedWav(safe)
+        var mem: Data? = nil
+        if let t = vc?.turn { mem = t.cachedWav(safe) }
         var data: Data?
         var src = "file"
         if exists, let d = try? Data(contentsOf: f) {
@@ -805,6 +796,16 @@ final class TurnEngine {
     private var expectedMs: Double = 3000
     private var seq = 0
     private var clipName: String?
+
+    /// 刚录完那一段的 WAV 字节（内存副本）。
+    /// 回放兜底：万一沙盒里的文件读不到（被清理 / 保护属性 / 名称不一致），
+    /// 这一段仍然能放出来，用户不会又看到「回放失败」。
+    private var lastWavName = ""
+    private var lastWavData: Data?
+
+    func cachedWav(_ name: String) -> Data? {
+        return name == lastWavName ? lastWavData : nil
+    }
 
     // 识别开关
     var asrEnabled = true
