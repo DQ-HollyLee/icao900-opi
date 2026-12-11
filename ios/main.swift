@@ -124,7 +124,10 @@ final class ViewController: UIViewController, WKScriptMessageHandler, WKNavigati
           window.__devInfo = '\(dev)';
           window.__asrOK = false;
           window.__chatBusy = false;
-          window.ICAOMeta = { version: function () { return '\(ver)'; } };
+          window.ICAOMeta = {
+            version: function () { return '\(ver)'; },
+            platform: function () { return 'ios'; }
+          };
           window.ICAOBridge = {
             ready: function () { nb('ready'); },
             deviceInfo: function () { return window.__devInfo; },
@@ -353,6 +356,8 @@ final class TurnEngine {
     private var recTask: SFSpeechRecognitionTask?
     private var asrGot = false
     private var asrSeq = -1
+    /// 设备端识别失败后，是否已经换在线再试过一次（避免来回重试）
+    private var asrTriedOnline = false
 
     init(_ vc: ViewController) {
         self.vc = vc
@@ -496,8 +501,12 @@ final class TurnEngine {
         recording = true
 
         // 识别与录音共用这条引擎（Android：先录音再开识别）
-        if asrEnabled && !aiEnabled, let rec = recognizer, rec.isAvailable {
-            startAsr()
+        // 不再用 rec.isAvailable 卡门槛：它在「设备端语言包未装」时会误报不可用，
+        // 结果整段录音根本没有发起识别，前端只能拿到空结果。
+        if asrEnabled && !aiEnabled, let rec = recognizer {
+            asrGot = false
+            asrTriedOnline = false
+            startAsr(onDevice: rec.supportsOnDeviceRecognition)
         }
 
         input.installTap(onBus: 0, bufferSize: 4096, format: inFmt) { [weak self] buffer, _ in
@@ -584,31 +593,47 @@ final class TurnEngine {
     }
 
     // MARK: 系统识别（SFSpeechRecognizer）
+    //
+    // 两段式：先试**设备端**（requiresOnDeviceRecognition，不联网、不用开 Siri），
+    // 失败（语言包没装 / 该语言不支持离线）就立刻换成系统在线识别再试一次。
+    // 两段都失败时把 ok:false 抛给前端，由前端决定走云端转写还是人工判分。
 
-    private func startAsr() {
-        guard let rec = recognizer, rec.isAvailable else {
-            emitAsr(ok: false, text: "", msg: "本机语音识别不可用")
+    private func startAsr(onDevice: Bool) {
+        guard let rec = recognizer else {
+            emitAsr(ok: false, text: "", msg: "系统没有英语识别器")
             return
         }
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.shouldReportPartialResults = false
+        req.requiresOnDeviceRecognition = onDevice
         recRequest = req
         asrSeq = seq
         recTask = rec.recognitionTask(with: req) { [weak self] result, error in
             guard let self = self else { return }
-            if self.asrSeq != self.seq || self.asrGot { return }   // 丢弃迟到结果
+            if self.asrSeq != self.seq || self.asrGot { return }
             if let r = result, r.isFinal {
                 self.asrGot = true
                 let t = r.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
                 self.emitAsr(ok: !t.isEmpty, text: t, msg: t.isEmpty ? "没有听清，请再说一遍" : "")
-            } else if let e = error {
-                // cancel/endAudio 引发的 203(Retry)/216(Cancelled) 不是真失败：
-                // 忽略，交给 stop() 里的 4.5s 兜底超时
-                let code = (e as NSError).code
-                if code == 203 || code == 216 { return }
-                self.asrGot = true
-                self.emitAsr(ok: false, text: "", msg: "识别失败：" + e.localizedDescription)
+                return
             }
+            guard let e = error else { return }
+            let code = (e as NSError).code
+            // 设备端失败（含 203/216 这类被系统直接取消的情况）→ 换在线重试一次。
+            // 只有录音还在进行时才切换，避免用户主动停止时的 cancel 被误判。
+            if onDevice && !self.asrTriedOnline && self.recording {
+                self.asrTriedOnline = true
+                self.recTask?.cancel()
+                self.recTask = nil
+                self.recRequest = nil
+                self.startAsr(onDevice: false)
+                return
+            }
+            // cancel/endAudio 引发的 203(Retry)/216(Cancelled) 不是真失败：
+            // 忽略，交给 stop() 里的 4.5s 兜底超时
+            if code == 203 || code == 216 { return }
+            self.asrGot = true
+            self.emitAsr(ok: false, text: "", msg: "识别失败：" + e.localizedDescription)
         }
     }
 

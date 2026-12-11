@@ -184,7 +184,7 @@ async function run() {
   await wait(400);
   ok('设置页有对话模型配置', !!d.querySelector('#chatBase') && !!d.querySelector('#chatModel') && !!d.querySelector('#chatKey'));
   ok('设置 AI 转写栏已重命名并澄清（非“AI 识别评分”）',
-     !/AI 识别评分/.test(d.body.innerText) && /AI 语音转写/.test(d.body.innerText),
+     !/AI 识别评分/.test(d.body.innerText) && /语音转写/.test(d.body.innerText),
      'AI识别评分=' + (/AI 识别评分/.test(d.body.innerText) ? '仍存在' : '已无') +
      ' 语音转写=' + (/AI 语音转写/.test(d.body.innerText) ? '有' : '无'));
 

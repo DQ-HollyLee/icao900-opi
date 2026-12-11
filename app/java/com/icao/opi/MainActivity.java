@@ -94,12 +94,17 @@ public class MainActivity extends Activity {
         chat = new ChatClient(web);
         web.addJavascriptInterface(chat, "ICAOChat");
 
-        // 只读版本号：设置页底部显示，方便确认装的是哪一版
+        // 只读版本号/平台：设置页据此显示版本、决定是否展示本地模型入口
         final String ver = appVersion();
         web.addJavascriptInterface(new Object() {
             @android.webkit.JavascriptInterface
             public String version() {
                 return ver;
+            }
+
+            @android.webkit.JavascriptInterface
+            public String platform() {
+                return "android";
             }
         }, "ICAOMeta");
 

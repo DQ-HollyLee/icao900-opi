@@ -384,6 +384,35 @@ async function run() {
   ok('设置页有 AI 地址/模型/Key 输入',
      !!d.querySelector('#aiBase') && !!d.querySelector('#aiModel') && !!d.querySelector('#aiKey'));
   ok('设置页有录音诊断（排查声音小）', /录音诊断/.test(d.body.innerText));
+
+  // 12) 云端开关：默认关闭，开启前必须弹 token 用量警告
+  var swAi = d.querySelector('[data-tog="ai"]'), swChat = d.querySelector('[data-tog="chat"]');
+  ok('云端转写开关存在且默认关闭', !!swAi && !swAi.classList.contains('on'));
+  ok('模拟对话开关存在且默认关闭', !!swChat && !swChat.classList.contains('on'));
+  swAi.click();
+  await wait(300);
+  ok('点开关先弹 token 警告（未直接开启）',
+     !d.querySelector('#sheet').classList.contains('hidden') &&
+     !d.querySelector('[data-tog="ai"]').classList.contains('on'));
+  ok('警告文案提到 token/计费', /token|计费/i.test(d.querySelector('#sheetBody').innerText),
+     d.querySelector('#sheetBody').innerText.slice(0, 60));
+  d.querySelector('#sheetBody .cancel').click();
+  await wait(250);
+  ok('取消后仍保持关闭', !d.querySelector('[data-tog="ai"]').classList.contains('on'));
+
+  // 确认后才真正开启，且落盘
+  d.querySelector('[data-tog="ai"]').click();
+  await wait(300);
+  d.querySelector('#sheetBody .ok').click();
+  await wait(400);
+  ok('确认后才开启云端转写', d.querySelector('[data-tog="ai"]').classList.contains('on'));
+  ok('开关状态已落盘',
+     !!(JSON.parse(localStorage.getItem('icao900.settings') || '{}').ai));
+  // 关回去，避免影响后面的重置断言
+  d.querySelector('[data-tog="ai"]').click();
+  await wait(350);
+  ok('可以直接关闭（不再弹警告）', !d.querySelector('[data-tog="ai"]').classList.contains('on'));
+
   d.querySelector('#btnReset').click();
   await wait(200);
   d.querySelector('#sheetBody .ok').click();

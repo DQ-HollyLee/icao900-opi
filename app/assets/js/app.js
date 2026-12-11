@@ -5,6 +5,13 @@
   var B = window.ICAOBridge || null;
   var B2 = window.ICAOAsr || null;      // 本地 Qwen3-ASR（原生注入）
   var META = window.ICAOMeta || null;
+
+  /* 运行平台：android / ios / web（浏览器预览）。
+     iOS 上没有内置本地大模型转写，设置页据此换成「苹果语音识别」的说明。 */
+  var PLATFORM = (function () {
+    try { return (META && META.platform && META.platform()) || 'web'; } catch (e) { return 'web'; }
+  })();
+  var IS_IOS = PLATFORM === 'ios';
   var A = window.Aviation;
 
   /* 原生注入的包版本号；浏览器预览时为 null */
@@ -33,7 +40,7 @@
       theme: 'auto',
       ai: false, aiBase: 'https://api.openai.com/v1', aiModel: 'whisper-1', aiKey: '',
       localAsr: false,
-      chatBase: 'https://api.openai.com/v1', chatModel: 'gpt-4o-mini', chatKey: ''
+      chat: false, chatBase: 'https://api.openai.com/v1', chatModel: 'gpt-4o-mini', chatKey: ''
     },
     homeTab: 'ch',
     positions: {},
@@ -1899,6 +1906,52 @@
     } catch (e) { toast('复制失败，麻烦截图'); }
   }
 
+  /* 云端功能的开启确认：明确告知会消耗 token / 产生费用 */
+  function cloudWarn(k, onOk) {
+    var isChat = k === 'chat';
+    sheet(isChat ? '开启「模拟对话模型」？' : '开启「云端语音转写」？',
+      (isChat
+        ? '模拟对话会把每道题的回答、评分请求发给你填写的云端模型。' +
+          '<b>每场演练都会消耗 token</b>（3~4 个话题、最多 15 问，通常 3~8 千 token），按服务商定价计费。'
+        : '云端转写会把你录制的音频上传到你填写的接口，<b>按音频时长或 token 计费</b>；' +
+          '系统识别成功时不会上传。') +
+      '<br><br>费用由你的服务商收取，本 App 不代收也不补贴，可随时在设置里关掉。',
+      '我知道了，开启', onOk);
+  }
+
+  /* 开关统一入口：先翻转，再做各开关的联动 */
+  function applyToggle(k) {
+    S.settings[k] = !S.settings[k];
+    saveSet();
+    var on = S.settings[k];
+    if (k === 'online') syncAsrMode();
+    if (k === 'ai') {
+      if (on) S.settings.localAsr = false;      // 云端转写与本地模型互斥
+      saveSet(); syncAi();
+      toast(on ? '云端转写已开启，识别失败时才会调用' : '云端转写已关闭，只在设备上识别');
+    } else if (k === 'chat') {
+      toast(on ? '模拟对话已开启，将调用云端模型' : '模拟对话已关闭，不会联网');
+    } else if (k === 'localAsr') {
+      if (on) {
+        if (!localUsable()) {
+          S.settings.localAsr = false;
+          saveSet();
+          toast(S.localInfo && !S.localInfo.ok
+            ? (S.localInfo.reason || '这台设备跑不动本地模型')
+            : '请先下载模型（1.0GB）');
+          renderSettings();
+          return;
+        }
+        S.settings.ai = false;
+        saveSet(); syncAi();
+        toast('已启用本地 Qwen3-ASR，录音在本机转写');
+      } else {
+        saveSet(); syncAi();
+      }
+    }
+    renderSettings();
+  }
+
   function renderSettings() {
     if (B2) syncLocal();          // 每次进设置都刷一次设备/模型状态
     var s = S.settings;
@@ -1917,7 +1970,7 @@
 
     html += '<div class="set-group">' +
       row('考试自动评分', '考试录音后按 ICAO 规则判分；关掉就只存录音、交卷后人工判分（练习模式不评分）', 'asr', s.asr) +
-      row('系统识别优先在线', '走系统在线识别，对非母语口音更准；无网络时自动回落到本机离线识别', 'online', s.online) +
+      (IS_IOS ? '' : row('系统识别优先在线', '走系统在线识别，对非母语口音更准；无网络时自动回落到本机离线识别', 'online', s.online)) +
       row('自动播放', '进入卡片后自动播放该句录音', 'autoPlay', s.autoPlay) +
       row('显示中文', '卡片背面显示中文释义', 'showCn', s.showCn) +
       '<div class="set-row"><div class="g"><div class="t">播放速度</div><div class="d">慢速适合跟读</div></div>' +
@@ -1932,10 +1985,11 @@
       '</div>';
 
     html += '<div class="set-group">' +
-      '<div class="set-row"><div class="g"><div class="t">AI 语音转写（识别兜底）</div>' +
-      '<div class="d">模拟对话的录音默认先用<b>本机 Qwen3-ASR</b> 离线转写；' +
-      '若本机没装模型，则走这里配置的 OpenAI 兼容转写接口作兜底，把你的语音变成文字交给考官判分。' +
-      'Key 只保存在本机。这不是考试评分接口，仅用于语音转文字。</div></div>' +
+      '<div class="set-row"><div class="g"><div class="t">云端语音转写（兜底）</div>' +
+      '<div class="d">' + (IS_IOS
+        ? '先由苹果系统语音识别在设备上转写；<b>识别不可用时</b>才调用这里配置的 OpenAI 兼容接口兜底。'
+        : '录音先由<b>本机 Qwen3-ASR</b> 离线转写；<b>本机没有模型时</b>才调用这里配置的 OpenAI 兼容接口兜底。') +
+      '<b>默认关闭</b>，打开后才会联网，并按音频时长/token 计费。Key 只保存在本机。</div></div>' +
       '<div class="switch' + (s.ai ? ' on' : '') + '" data-tog="ai"></div></div>' +
       '<div class="set-field"><label>接口地址</label>' +
       '<input id="aiBase" value="' + esc(s.aiBase || '') + '" placeholder="https://api.openai.com/v1" ' +
@@ -1956,17 +2010,29 @@
       (S.lastAsrMsg ? '<br>上次：' + esc(S.lastAsrMsg) : '') + '</div></div></div>' +
       '<div class="set-row" style="border:0"><button class="mini" id="btnTestAsr">测试识别</button></div></div>';
 
-    if (localReady()) {
-      html += '<div class="set-group"><div class="set-row"><div class="g"><div class="d">' +
-        '当前识别走<b>本地 Qwen3-ASR 模型</b>，上方的系统识别服务不会被调用。</div></div></div></div>';
+    if (IS_IOS) {
+      /* iOS 没有（也不需要）本地大模型：系统自带设备端语音识别。
+         iOS 26+ 走新的 DictationTranscriber，旧系统走 SFSpeechRecognizer。 */
+      html += '<div class="set-group">' +
+        '<div class="set-row"><div class="g"><div class="t">语音识别（苹果系统）</div>' +
+        '<div class="d">录音交给 iOS 自带的语音识别，在设备上直接转写：不联网、不花钱、不用下载模型。' +
+        'iOS 26 及以上用新版设备端模型，旧系统用系统听写引擎。' +
+        '识别不到时会退回下方可选的云端转写。</div></div></div></div>';
+    } else {
+      if (localReady()) {
+        html += '<div class="set-group"><div class="set-row"><div class="g"><div class="d">' +
+          '当前识别走<b>本地 Qwen3-ASR 模型</b>，上方的系统识别服务不会被调用。</div></div></div></div>';
+      }
+      html += localGroupHtml();
     }
-    html += localGroupHtml();
 
-    /* 模拟对话模型：OPI 实战演练的考官与评分员 */
+    /* 模拟对话模型：OPI 实战演练的考官与评分员（默认关闭，开启前必须确认 token 消耗） */
     html += '<div class="set-group">' +
       '<div class="set-row"><div class="g"><div class="t">模拟对话模型（OPI 考官）</div>' +
       '<div class="d">任意 OpenAI 兼容的对话模型都能用（OpenAI / DeepSeek / 通义 / 硅基流动 / Groq…）。' +
-      '它扮演考官提问、逐题六维打分并写总评。Key 只保存在本机。</div></div></div>' +
+      '它扮演考官提问、逐题六维打分并写总评。<b>默认关闭</b>，打开后每场演练都会消耗 token。' +
+      'Key 只保存在本机。</div></div>' +
+      '<div class="switch' + (s.chat ? ' on' : '') + '" data-tog="chat"></div></div>' +
       '<div class="set-field"><label>接口地址</label>' +
       '<input id="chatBase" value="' + esc(s.chatBase || '') + '" placeholder="https://api.openai.com/v1" ' +
       'spellcheck="false" autocapitalize="off"></div>' +
@@ -1977,7 +2043,8 @@
       '<input id="chatKey" type="password" value="' + esc(s.chatKey || '') + '" placeholder="sk-..." ' +
       'spellcheck="false" autocapitalize="off"></div>' +
       '<div class="set-row" style="border:0">' +
-      '<span class="set-tip">' + (chatReady() ? '已配置，可直接开始模拟对话' : '三项都填好后「模拟对话」才可用') +
+      '<span class="set-tip">' + (chatReady() ? '已开启并配置好，可直接开始模拟对话'
+        : (s.chat ? '开关已开，三项填齐后「模拟对话」才可用' : '开关关闭中：填了 Key 也不会联网')) +
       '</span></div></div>';
 
     html += '<div class="set-group"><div class="set-row"><div class="g">' +
@@ -1997,35 +2064,13 @@
       var r = e.target.closest('[data-tog]');
       if (r) {
         var k = r.getAttribute('data-tog');
-        S.settings[k] = !S.settings[k];
-        saveSet();
-        r.classList.toggle('on', S.settings[k]);
-        if (k === 'online') syncAsrMode();
-        if (k === 'ai') {
-          if (S.settings.ai) { S.settings.localAsr = false; }   // 两种识别互斥
-          saveSet(); syncAi();
-          if (S.settings.ai) toast('AI 转写已开启，模拟对话将用云端接口转写');
-          renderSettings();
+        /* 两个云端功能：开启前必须先过一道 token 用量警告 */
+        if (!S.settings[k] && (k === 'ai' || k === 'chat')) {
+          cloudWarn(k, function () { applyToggle(k); });
+          return;
         }
-        if (k === 'localAsr') {
-          if (S.settings.localAsr) {
-            if (!localUsable()) {
-              S.settings.localAsr = false;
-              saveSet();
-              toast(S.localInfo && !S.localInfo.ok
-                ? (S.localInfo.reason || '这台设备跑不动本地模型')
-                : '请先下载模型（1.0GB）');
-              return;
-            }
-            S.settings.ai = false;
-            saveSet();
-            syncAi();
-            toast('已启用本地 Qwen3-ASR，考试录音在本机转写');
-          } else {
-            saveSet(); syncAi();
-          }
-          renderSettings();
-        }
+        applyToggle(k);
+        return;
       }
     };
     var bvf = $('#btnVoiceF'), bvm = $('#btnVoiceM');
@@ -2131,6 +2176,11 @@
 
   function asrStatus() {
     if (!B) return { ok: false, txt: '预览模式：没有原生识别' };
+    if (IS_IOS) {
+      return { ok: true,
+        txt: aiReady() ? '苹果语音识别（设备端优先）· 失败时用云端转写兜底'
+                       : '苹果语音识别（设备端优先，不联网）' };
+    }
     try {
       if (localReady()) return { ok: true, txt: '本地 Qwen3-ASR-0.6B（离线转写）' };
       if (aiReady()) return { ok: true, txt: 'AI 识别已启用（' + S.settings.aiModel + '）' };
@@ -2503,7 +2553,7 @@
 
   function chatReady() {
     var st = S.settings;
-    return !!(C && st.chatBase && st.chatModel && st.chatKey);
+    return !!(C && st.chat && st.chatBase && st.chatModel && st.chatKey);
   }
 
   function renderOpiChatHome() {
@@ -2527,7 +2577,10 @@
       '<li>全部问完后给出<b>答题记录、文字总评与雷达图</b></li>' +
       '<li>录音只保留最近 5 次演练，历史记录保留总评与雷达图</li></ul>' +
       '<div class="ci-dep">依赖：① 设置里的「模拟对话模型」；② 语音识别（本地 Qwen3-ASR 或 AI 转写）</div>' +
-      (chatReady() ? '' : '<div class="ci-warn">还没有配置对话模型：请到「设置 → 模拟对话模型」填写接口地址、模型名和 API Key。</div>') +
+      (chatReady() ? '' : '<div class="ci-warn">' + (S.settings.chat
+        ? '开关已开，但接口地址 / 模型 / Key 还没填齐：请到「设置 → 模拟对话模型」补齐。'
+        : '云端模型开关是关闭的。要用 AI 考官，请到「设置 → 模拟对话模型」打开开关（会先提示 token 用量）。') +
+        '</div>') +
       '<button class="btn-primary" id="btnStartChat"' + (chatReady() ? '' : ' disabled') + '>开始演练</button></div>';
 
     if (S.chats.length) {
@@ -2603,7 +2656,10 @@
   }
 
   function startOpiChat() {
-    if (!chatReady()) { toast('先到设置里配置「模拟对话模型」'); return; }
+    if (!chatReady()) {
+      toast(S.settings.chat ? '先到设置里补齐「模拟对话模型」的三项' : '先到设置里开启「模拟对话模型」开关');
+      return;
+    }
     var pick = chatPick();
     if (!pick) { toast('OPI 题库为空'); return; }
     abortTurn();
@@ -3094,7 +3150,7 @@
       theme: 'auto',
       ai: false, aiBase: 'https://api.openai.com/v1', aiModel: 'whisper-1', aiKey: '',
       localAsr: false,
-      chatBase: 'https://api.openai.com/v1', chatModel: 'gpt-4o-mini', chatKey: ''
+      chat: false, chatBase: 'https://api.openai.com/v1', chatModel: 'gpt-4o-mini', chatKey: ''
     }, load(K_SET, {}));
 
     /* 主题尽早生效（index.html 里已按 localStorage 预置过一次，这里用合并后的设置校正），
