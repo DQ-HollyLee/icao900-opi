@@ -59,11 +59,15 @@ async function run() {
   var lvset = data.items.map(function (x) { return x.lv; })
      .filter(function (v, i, a) { return a.indexOf(v) === i; }).sort();
   ok('分级只有 3/4/5 三档', lvset.join(',') === '3,4,5', lvset.join(','));
-  var l5s = data.items.filter(function (x) { return x.lv >= 5; });
-  ok('L5 数量与官方手册一致（47 句）', l5s.length === 47, l5s.length);
+  var l3s = data.items.filter(function (x) { return x.lv === 3; });
   var l4s = data.items.filter(function (x) { return x.lv === 4; });
+  var l5s = data.items.filter(function (x) { return x.lv >= 5; });
+  ok('L3/L4/L5 = 479/380/41（按中飞院手册重定级）',
+     l3s.length === 479 && l4s.length === 380 && l5s.length === 41,
+     l3s.length + '/' + l4s.length + '/' + l5s.length);
   ok('分级与录音来源解耦（L4 里既有真人也有合成）',
      l4s.some(function (x) { return !x.tts; }) && l4s.some(function (x) { return x.tts; }));
+  ok('每句编号连续无缺', data.items.every(function (x, i) { return x.n === i + 1; }));
 
   // 2) 评分规则
   var l3 = data.items.filter(function (x) { return x.lv === 3; })[0];
