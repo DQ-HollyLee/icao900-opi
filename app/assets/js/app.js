@@ -293,9 +293,11 @@
           '<div class="bar"><i style="width:' + pct(kn, o.list.length) + '%"></i></div>' +
           '<div class="f"><span>已掌握 ' + kn + ' 句</span><span>' + (rs ? rs + ' ›' : '开始 ›') + '</span></div></button>';
       });
-      html += '<div class="lv-note">另有 <b>' + l5.length + '</b> 句专家级（LEVEL 5）为合成语音，' +
-        '只作扩展听力，不进入考试与 3/4 级练习。' +
-        '<button class="link" data-level="5">单独查看 ›</button></div>';
+      html += '<div class="lv-note">另有 <b>' + l5.length + '</b> 句 LEVEL 5（手册定级 5 级及以上），' +
+        '只作扩展练习，不进入考试与 3/4 级题库。' +
+        '<button class="link" data-level="5">单独查看 ›</button>' +
+        '<br>分级依据：中国民用航空飞行学院外国语学院《PEPEC 900 句（整理版）》五册（飞行阶段 / ' +
+        '空中安全 / 天气 / 系统故障 / 新技术）。</div>';
     }
 
     html += '<div class="sec-title"><h2>重点复习</h2><span>独立于章节与等级</span></div>' +
@@ -1245,7 +1247,7 @@
       '<div class="exam-hero"><h3>模拟考试</h3>' +
       '<p>2 组三级题组（每组 4 句，共 8 句）+ 1 组四级题组（4 句），共 3 组。</p>' +
       '<ul class="exam-rules">' +
-      '<li>题库只取<b>有真人录音</b>的 3/4 级句子，专家级（L5）不参与</li>' +
+      '<li>题库只取<b>有真人录音</b>的 3/4 级句子（5 级不参与；合成音句子不在题库内）</li>' +
       '<li>三级句：一个词都不能错，全对得 1 分，否则 0 分</li>' +
       '<li>四级句：≥90% 得 1 分，60%~90% 得 0.5 分，&lt;60% 得 0 分</li>' +
       '<li>每组满分 4 分，<b>任意一组低于 3 分即判为不通过</b></li>' +
@@ -1298,8 +1300,8 @@
         B.pruneExamAudio(S.exams.slice(-10).map(function (r) { return r.id; }).join(','));
       } catch (e) {}
     }
-    /* 只从有真人录音的句子里抽：这批就是 ICAO 3/4 级的题库；
-     * 合成音的那部分是专家级（L5），不参与考试 */
+    /* 只从有真人录音的句子里抽：这批是可直接用于考试的 3/4 级题库。
+     * 合成音句子（含部分 3/4 级）仍可练习，但考试需要发音基准，故不参与。 */
     var real = S.items.filter(function (x) { return !x.tts; });
     var l3 = real.filter(function (x) { return x.lv === 3; });
     var l4 = real.filter(function (x) { return x.lv === 4; });

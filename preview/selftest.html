@@ -56,11 +56,14 @@ async function run() {
   ok('真人录音 > 600', data.items.filter(function (x) { return !x.tts; }).length > 600,
      data.items.filter(function (x) { return !x.tts; }).length);
   ok('L3 数量合理', data.items.filter(function (x) { return x.lv === 3; }).length > 100);
+  var lvset = data.items.map(function (x) { return x.lv; })
+     .filter(function (v, i, a) { return a.indexOf(v) === i; }).sort();
+  ok('分级只有 3/4/5 三档', lvset.join(',') === '3,4,5', lvset.join(','));
   var l5s = data.items.filter(function (x) { return x.lv >= 5; });
-  ok('L5 = 183 句', l5s.length === 183, l5s.length);
-  ok('L5 全部没有真人录音', l5s.every(function (x) { return x.tts === 1; }));
-  ok('L4 全部有真人录音', data.items.filter(function (x) { return x.lv === 4; })
-     .every(function (x) { return !x.tts; }));
+  ok('L5 数量与官方手册一致（47 句）', l5s.length === 47, l5s.length);
+  var l4s = data.items.filter(function (x) { return x.lv === 4; });
+  ok('分级与录音来源解耦（L4 里既有真人也有合成）',
+     l4s.some(function (x) { return !x.tts; }) && l4s.some(function (x) { return x.tts; }));
 
   // 2) 评分规则
   var l3 = data.items.filter(function (x) { return x.lv === 3; })[0];

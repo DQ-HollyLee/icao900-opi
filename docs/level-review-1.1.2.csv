@@ -1,0 +1,95 @@
+﻿编号,英文,原级别,新级别,来源,手册编号,备注
+13,Unable to reach FL150 by ZHO due performance.,4,3,number,-,手册未收录
+29,"Cancel SID, track direct to LLK, climb to and maintain FL110.",4,3,number,-,手册未收录
+61,Revised slot time at 56.,3,3,number,-,手册未收录
+70,Request leave the holding pattern.,3,4,number,-,手册未收录
+80,"Cleared to destination via flight planned route, Runway 36R, LKO-01 Departure, initially climbto 4500 feet, cruising level 310, when airborne contact 119.7, squawk 2515.",5,4,near,guide#80,手册漏标级
+170,"Number Two, follow airbus 320 ahead.",3,3,near,guide#170,手册漏标级
+223,Request remote apron for maintenance purpose.,3,3,number,-,手册未收录
+263,Increase speed by 10 knots.,3,3,near,guide#263,手册漏标级
+268,Omit position reports until LN.,3,3,near,guide#268,手册漏标级
+274,Unable to receive transmission on that frequency.,3,3,number,-,手册未收录
+275,Request 15 miles final.,3,3,number,-,手册未收录
+279,"In case of going around, turn left heading 210.",4,3,number,-,手册未收录
+295,Right heading 040 until passing FL70 then direct to BK.,4,3,number,-,手册未收录
+297,Passing FL70.,3,3,near,guide#297,手册漏标级
+300,"Cleared straight-in ILS approach Runway 24, descend to 3000 feet, QNH1011.",4,3,near,guide#300,手册漏标级
+305,"Cleared VOR-DME approach Runway 24, descending to 3000 feet QNH1007.",4,3,near,guide#305,手册漏标级
+330,Cleared to JEMMY via BK-1A Arrival.,3,3,number,-,手册未收录
+344,"Climb to FL290, level at time 55.",3,3,number,-,手册未收录
+352,"Continue approach Runway 36R, maintain visual separation with preceding traffic.",4,3,number,-,手册未收录
+375,Cleared for CAT II ILS approach Runway 24.,3,4,number,-,手册未收录
+376,"Join right hand downwind, visual approach Runway 24.",4,3,number,-,手册未收录
+377,"Continue approach, prepare for possible go around.",3,3,number,-,手册未收录
+383,Climb to and maintain FL310. Maintain Mach number decimal 81 or greater until BKM VOR.,4,3,near,guide#383,手册漏标级
+385,"Continue climb to FL 290, cross BKM VOR not above FL 230.",4,3,near,guide#385,手册漏标级
+386,"Negative, unable cross BKM VOR at or above FL230 due performance.",4,3,near,guide#386,手册漏标级
+387,Maintaining FL310 until advised.,3,3,number,-,手册未收录
+397,Proceed offset 10 miles right of track until abeam BKM VOR.,5,3,number,-,手册未收录
+398,Cleared offset 25 miles left of track for 30 minutes.,4,3,number,-,手册未收录
+401,"Climb to and maintain FL290, re-cleared to track direct to BKM VOR, the rest unchanged.",4,3,number,-,手册未收录
+409,"Climb to FL220, report passing FL170.",3,3,near,guide#409,手册漏标级
+422,"If FL240 not available, we accept FL220.",3,3,number,-,手册未收录
+426,Radar service is terminated due technical failure. Maintain Mach number decimal 81 or less for separation.,5,3,near,guide#426,手册漏标级
+442,We have only one air conditioning pack operational. Request a new cruising level below FL300.,5,3,near,guide#442,手册漏标级
+457,We are now ventilating with ram air. It is best that our rate of descent does not exceed 600 feet per minute.,5,4,number,-,手册未收录
+459,We have an avionics ventilation problem. The skin heat-exchangers and blower fan have failed.,4,4,near,guide#459,手册漏标级
+505,Electrical system has a serious malfunction. Request radar vectors to an airport that's within 20 minutes off light time.,5,4,near,guide#505,手册漏标级
+509,We have less than 10 minutes of battery power left. We are preparing for ditching procedure.,5,4,near,guide#509,手册漏标级
+519,We cannot extinguish the engine fire. Request priority landing and emergency services on arrival.,4,4,near,guide#519,手册漏标级
+521,The APU fire seems to be extinguished. Request fire trucks on standby and stairs vehicle to disembark the passengers.,5,4,near,guide#521,手册漏标级
+551,The ground crew reports that we are leaking a significant amount of fuel from the bottom of Number Three engine. We have just shut it down.,5,4,near,guide#551,手册漏标级
+555,"We have fumes in the cabin, possibly due to a fuel leak. We are anticipating an immediate evacuation after landing.",5,4,near,guide#555,手册漏标级
+569,"Our hydraulic fluid is dangerously low, possibly due to a leak. Request descent to lower levels to extend flaps.",5,4,near,guide#569,手册漏标级
+576,Both our windshield heating systems have failed. Ice is obstructing our view. Request latest airport weather.,5,4,near,guide#576,手册漏标级
+577,We had electrical arcing on the windshield and pulled the circuit breakers according to the checklist. Will advise when ready for approach.,5,4,number,-,手册未收录
+579,Our pitot static heating system has failed. We might have an altitude error.,4,4,number,-,手册未收录
+580,"We made the overshoot because of a stall warning, probably caused by a defective angle of attack probe.",5,4,near,guide#580,手册漏标级
+583,We have master warning lights in the cockpit. Request landing at the nearest suitable airport.,4,4,number,-,手册未收录
+586,Two of our display units have failed. We are no longer RNP qualified. Request diversion.,4,3,near,guide#586,手册漏标级
+616,We are holding at present position. It appears one of the over-wing exits has unlocked.,4,4,number,-,手册未收录
+617,"It seems some of the spoilers cannot be retracted. We have to recalculate our landing distance before we start our approach, standby.",5,4,number,-,手册未收录
+620,Our brakes have seized. The tyres might burst during touchdown. Request fire trucks on arrival.,4,4,near,guide#620,手册漏标级
+638,We made a go-around due to head-up display problem. We'll inform you when we are ready for the approach.,5,4,near,guide#638,手册漏标级
+642,Our weather radar has failed and we are in IMC. Request return for landing.,4,4,near,guide#642,手册漏标级
+657,We are expediting descent to enable a windmill startup. Request further descent.,4,4,near,guide#657,手册漏标级
+660,"We have no bleed air coming from either engines or APU. Request rapid descent to 10,000feet.",5,4,near,guide#660,手册漏标级
+671,We have an abnormal noise coming from one of our cabin doors. Request rapid descent to 5000 feet.,4,4,number,-,手册未收录
+679,Our thrust lever is not responsive. We cannot reduce thrust on engine Number One. Request holding.,5,4,near,guide#679,手册漏标级
+680,Our engine control has malfunctioned. We cannot get much thrust. Request immediate descent.,4,4,number,-,手册未收录
+681,We have a thrust reverser opened in flight. We cannot maintain this level. Request immediate descent.,5,4,number,-,手册未收录
+682,We still cannot retract the thrust reverser. Our approach speed will be higher than normal. Request vectors for the longest Runway.,5,4,number,-,手册未收录
+692,Ground vehicle has collided with our engine nacelle. Maintenance work is needed before flight. Request cancel our airway clearance.,5,4,number,-,手册未收录
+696,"There is a huge gaping hole in the aisle, somehow the cabin floor has been punctured. We are re-seating passengers. Request holding.",5,4,number,-,手册未收录
+697,"We have abnormal noise coming from the mid section of our fuselage, somewhere near the ceiling. Request descent and reduce speed.",5,4,number,-,手册未收录
+716,We are flying near our maximum altitude. We cannot maintain airspeed in this turbulence.Request immediate descent.,5,4,near,guide#716,手册漏标级
+719,We won't have to deviate if you allow us to climb to FL430.,5,4,number,-,手册未收录
+727,There was temperature inversion when we descended through 3000 feet. Our airspeed dropped suddenly by 25 knots.,5,4,near,guide#727,手册漏标级
+729,The latest weather says that frontal weather and freezing rain is now stationary over the airport. Request diversion.,5,5,near,guide#729,手册漏标级
+731,We can see dust swirls approaching the airport and we're concerned about low level wind-shear. Request holding.,5,5,near,guide#731,手册漏标级
+739,Request to cancel our approach. The runway is not long enough and there are water patches.,4,4,number,-,手册未收录
+740,Request to cancel our approach. Braking action is poor and we're concerned about hydroplaning during rollout.,5,4,number,-,手册未收录
+742,We have received reports of freezing rain ranging from ground up to 5000 feet. Request diversion.,5,4,near,guide#742,手册漏标级
+745,Heavy blowing snow is expected to last for another 30 minutes. Request to terminate approach and holding instructions.,5,5,near,guide#745,手册漏标级
+747,Ice patches are covering the runway mostly along the runway edge. Uncontaminated runway width is about 30 meters.,5,4,number,-,手册未收录
+752,A Pilot overflying reported seeing virga above the runways. Request to terminate our approach.,4,4,near,guide#752,手册漏标级
+771,We have discovered leakage of dangerous goods in the cargo hold. Can you alert hazardous material specialists?,5,4,near,guide#771,手册漏标级
+773,The outer main landing gear might have rolled over runway lights when we made the one eighty turn. Request personnel to inspect.,5,4,near,guide#773,手册漏标级
+782,The center of gravity is disturbed. We will relocate passengers prior to approach. Request holding.,4,4,number,-,手册未收录
+786,We used too much speed brakes and penetrated our level. Did we cause any conflict?,4,4,number,-,手册未收录
+787,We were not informed of a frequency change. I will now monitor your frequency.,4,3,number,-,手册未收录
+791,Is the preceding aircraft crossing our altitude?,3,3,number,-,手册未收录
+792,"I can read you, but I'm not sure you can hear me. I will squawk ident to comply with your instructions.",5,3,number,-,手册未收录
+794,I have heard an aircraft in distress but no one's responding. I can help relay his message.,5,3,number,-,手册未收录
+800,Request immediate one-eighty turn to the right due to possible hail ahead.,4,4,number,-,手册未收录
+806,We have a passenger with severe hyperventilation. He has received first aid but his condition is not improving. Request ambulance on arrival.,5,4,number,-,手册未收录
+810,The purser told me the injured passenger has blood type O. Maybe this information is useful to the paramedics.,5,4,number,-,手册未收录
+814,An elderly passenger has passed away. We will continue to our destination. Request ambulance on arrival.,5,4,near,guide#814,手册漏标级
+837,"We are unsure of our position due to navigation failure. If any station can hear me, please respond.",5,4,number,-,手册未收录
+838,We only have standby magnetic compass due instrument failure. Now heading 245. Request navigation assistance.,5,3,near,guide#838,手册漏标级
+840,We have navigation map drift. Request climb to MEA.,3,4,number,-,手册未收录
+842,A ramp inspection discovered crates of lithium batteries in the cargo hold. We are verifying. Request delay pushback.,5,4,near,guide#842,手册漏标级
+873,We are heading 085. This heading allows us to quickly exit the prohibited airspace.,5,4,number,-,手册未收录
+878,Confirm we have enough separation from preceding aircraft.,3,3,number,-,手册未收录
+884,Did the previous controller tell you about our problem during radar handoff?,4,3,number,-,手册未收录
+892,"Sorry, there was a problem with my audio equipment. How do you read me now?",4,3,number,-,手册未收录
