@@ -772,15 +772,39 @@
   function stopRecAudio() {
     if (S.recAudio) { releaseAudio(S.recAudio); S.recAudio = null; }
   }
+  /* 播放一段录音。iOS 上 app://local/rec/*.wav 用 <audio> 播不出来
+     （WKWebView 对自定义 scheme 不提供 Range，AVPlayer 直接判成不可播放），
+     改成让原生读成 base64、前端用 data URL —— 与网络栈完全无关。
+     Android 直读没问题，保持原样。 */
+  function playWav(url, opts) {
+    opts = opts || {};
+    if (!url) { if (opts.fail) opts.fail(); return; }
+    if (IS_IOS && B && B.recB64) {
+      var name = String(url).split('/').pop();
+      S.playPending = { name: name, opts: opts };
+      try { B.recB64(name); } catch (e) {
+        S.playPending = null;
+        if (opts.fail) opts.fail();
+      }
+      setTimeout(function () {
+        if (S.playPending && S.playPending.name === name) {
+          S.playPending = null;
+          if (opts.fail) opts.fail();
+        }
+      }, 6000);
+      return;
+    }
+    var a = new Audio(url);
+    S.recAudio = a;
+    a.onended = function () { if (opts.end) opts.end(); };
+    a.onerror = function () { if (opts.fail) opts.fail(); };
+    a.play().catch(function () { if (opts.fail) opts.fail(); });
+  }
   function playRec() {
     var t = S.turn;
     if (!t || !t.rec || !t.rec.url) { toast('还没有录音'); return; }
     stopRecAudio();
-    var a = new Audio(t.rec.url);
-    S.recAudio = a;
-    a.onended = function () { if (S.recAudio === a) stopRecAudio(); };
-    a.onerror = function () { toast('回放失败'); };
-    a.play().catch(function () { toast('回放失败'); });
+    playWav(t.rec.url, { fail: function () { toast('回放失败'); } });
   }
 
   /* ------------------------------------------------ 录音 / 评分 */
@@ -1028,6 +1052,22 @@
       bars[i].style.opacity = i < k ? 0.9 : 0.35;
     }
   };
+  /* 原生把 wav 读成 base64 回来了（iOS 回放用） */
+  N.onRecB64 = function (o) {
+    var p = S.playPending;
+    if (!p) return;
+    S.playPending = null;
+    if (!o || !o.b64) { if (p.opts.fail) p.opts.fail(); return; }
+    stopRecAudio();
+    var a = new Audio('data:audio/wav;base64,' + o.b64);
+    S.recAudio = a;
+    a.onended = function () {
+      if (p.opts.end) p.opts.end();
+      if (S.recAudio === a) stopRecAudio();
+    };
+    a.onerror = function () { if (p.opts.fail) p.opts.fail(); };
+    a.play().catch(function () { if (p.opts.fail) p.opts.fail(); });
+  };
   /* 原生回报的真实采集格式：iPad 上排查「录不到声音」全靠这三个数 */
   N.onDiag = function (o) {
     if (o && typeof o === 'object') S.diag = o;
@@ -1070,15 +1110,25 @@
       return;
     }   // 识别自检
     if (S.ctx === 'opichat' && S.ochat) { chatTranscribe(); return; }   // 模拟对话：转写后交给考官评分
+    /* 考试：**云端大模型优先**。没开启 / 没配好 / 请求失败，才降级到系统识别
+       （系统识别在录音时已经并行跑出结果，不需要重新录）。本地模型只在没开云端时才用。 */
+    if (S.ctx === 'exam') {
+      if (aiReady()) { requestAi(); return; }
+      if (localReady()) { requestLocal(); return; }
+      if (S.turn.asr) { finalizeTurn(); return; }     // 系统识别已出结果
+      setTimeout(fallbackCheck, 6000);                // 等系统识别，最多 6 秒
+      return;
+    }
     if (S.turn.asr) { finalizeTurn(); return; }
-    if (S.ctx === 'exam' && localReady()) { requestLocal(); return; }
-    if (S.ctx === 'exam' && aiReady()) { requestAi(); return; }
-    if (S.ctx === 'exam') setTimeout(fallbackCheck, 4700);
-    else finalizeTurn();                        // 练习：录完就结束，不算分
+    finalizeTurn();                        // 练习：录完就结束，不算分
   };
   N.onAsr = function (o) {
     if (S.asrProbe) { probeDone(o); return; }   // 设置页"测试识别"
     if (!S.turn) S.turn = {};
+    /* 系统识别结果先存成「兜底」，不立刻结算：
+       云端转写优先，等它失败时才把这份结果拿出来用。 */
+    S.turn.sysAsr = o;
+    if (S.turn.aiPending) return;
     S.turn.asr = o;
     if (!o.ok) S.lastAsrMsg = o.msg || '识别失败';
     if (S.turn.rec) finalizeTurn();
@@ -1124,14 +1174,17 @@
        否则会把上一题的文本算到这一题头上。 */
     if (o.name && S.turn.aiName && o.name !== S.turn.aiName) return;
     S.turn.aiPending = false;
-    S.turn.asr = {
-      ok: !!o.ok,
-      text: o.text || '',
-      alts: (o.ok && o.text) ? [o.text] : [],
-      conf: -1, ai: true,
-      msg: o.msg || ''
-    };
-    if (!o.ok) S.lastAsrMsg = o.msg || 'AI 识别失败';
+    if (o.ok && o.text) {
+      S.turn.asr = {
+        ok: true, text: o.text,
+        alts: [o.text], conf: -1, ai: true, msg: ''
+      };
+    } else {
+      /* 云端没返回可用文本（Key/地址/网络/模型名错）→ 降级到本机识别 */
+      S.lastAsrMsg = o.msg || 'AI 识别失败';
+      aiFallback(S.turn, o.msg || '云端转写失败');
+      return;
+    }
     if (S.turn.rec) finalizeTurn();
   };
   /* 原生那边把录音打断了（切后台、来电、麦克风被抢）：复位界面，别停在"录音中" */
@@ -1317,26 +1370,48 @@
     var t = S.turn;
     if (!t || !t.rec || !t.rec.url) return;
     t.aiPending = true;
-    t.asr = null;
+    /* 不要清 t.asr：系统识别可能已经有结果，云端失败时要靠它降级 */
     t.aiName = String(t.rec.url).split('/').pop();   // 结果回来时用它核对是不是这道题
     var bt = $('#recTitle'), bd = $('#recDesc');
     if (bt) bt.textContent = 'AI 识别中…';
-    if (bd) bd.textContent = '上传录音转写（' + S.settings.aiModel + '），稍等';
+    if (bd) bd.textContent = '上传录音转写（' + S.settings.aiModel + '），失败会自动改用本机识别';
     try {
       B.aiTranscribe(t.rec.url);
     } catch (e) {
       t.aiPending = false;
-      t.asr = { ok: false, msg: 'AI 识别调用失败' };
-      finalizeTurn();
+      aiFallback(t, 'AI 识别调用失败');
       return;
     }
     setTimeout(function () {
       if (S.turn === t && t.aiPending) {
         t.aiPending = false;
-        t.asr = { ok: false, msg: 'AI 识别超时（60 秒）' };
-        finalizeTurn();
+        aiFallback(t, 'AI 识别超时（20 秒）');
       }
-    }, 60000);
+    }, 20000);
+  }
+
+  /* 云端转写失败（Key 错、地址错、断网、超时……）→ 降级到本机系统识别。
+     系统识别结果可能还在收尾，给它最多 3 秒。 */
+  function aiFallback(t, why) {
+    if (!t) return;
+    if (t.sysAsr) {
+      t.asr = t.sysAsr;
+      if (!t.asr.ok) t.asr.msg = t.asr.msg || why;
+      toast(why + '，已改用本机识别');
+      if (t.rec) finalizeTurn();
+      return;
+    }
+    var rec = t.rec;
+    if (rec) {
+      var bt = $('#recTitle'), bd = $('#recDesc');
+      if (bt) bt.textContent = '改用本机识别…';
+      if (bd) bd.textContent = '云端转写不可用，正在取本机识别结果';
+    }
+    setTimeout(function () {
+      if (S.turn !== t || t.asr) return;
+      t.asr = t.sysAsr || { ok: false, msg: why + '，本机识别也没有结果，可按录音人工判分' };
+      if (t.rec) finalizeTurn();
+    }, 3000);
   }
   function fallbackCheck() {
     if (!S.turn || !S.turn.rec || S.turn.asr || S.turn.aiPending) return;
@@ -1775,12 +1850,11 @@
         stopRecAudio();
         var url = pb.getAttribute('data-play');
         if (!url) return;
-        var au = new Audio(url);
-        S.recAudio = au;
         pb.classList.add('playing');
-        au.onended = function () { pb.classList.remove('playing'); if (S.recAudio === au) stopRecAudio(); };
-        au.onerror = function () { toast('录音文件已不存在'); pb.classList.remove('playing'); };
-        au.play().catch(function () { toast('回放失败'); pb.classList.remove('playing'); });
+        playWav(url, {
+          end: function () { pb.classList.remove('playing'); },
+          fail: function () { toast('回放失败'); pb.classList.remove('playing'); }
+        });
         return;
       }
       var chip = e.target.closest('[data-judge]');
@@ -2065,10 +2139,12 @@
       '</div>';
 
     html += '<div class="set-group">' +
-      '<div class="set-row"><div class="g"><div class="t">云端语音转写（兜底）</div>' +
+      '<div class="set-row"><div class="g"><div class="t">云端语音转写（优先）</div>' +
       '<div class="d">' + (IS_IOS
-        ? '先由苹果系统语音识别在设备上转写；<b>识别不可用时</b>才调用这里配置的 OpenAI 兼容接口兜底。'
-        : '录音先由<b>本机 Qwen3-ASR</b> 离线转写；<b>本机没有模型时</b>才调用这里配置的 OpenAI 兼容接口兜底。') +
+        ? '识别时<b>优先</b>用这里配置的 OpenAI 兼容接口（Whisper 等，精度更高）；'
+          + '未开启、或请求失败（Key/地址/网络/超时）时<b>自动降级为苹果系统识别</b>。'
+        : '识别时<b>优先</b>用这里配置的 OpenAI 兼容接口（Whisper 等，精度更高）；'
+          + '未开启、或请求失败（Key/地址/网络/超时）时<b>自动降级为本机 Qwen3-ASR / 系统识别</b>。') +
       '<b>默认关闭</b>，打开后才会联网，并按音频时长/token 计费。Key 只保存在本机。</div></div>' +
       '<div class="switch' + (s.ai ? ' on' : '') + '" data-tog="ai"></div></div>' +
       '<div class="set-field"><label>接口地址</label>' +
@@ -2260,7 +2336,7 @@
     if (!B) return { ok: false, txt: '预览模式：没有原生识别' };
     if (IS_IOS) {
       return { ok: true,
-        txt: aiReady() ? '苹果语音识别（设备端优先）· 失败时用云端转写兜底'
+        txt: aiReady() ? ('云端转写优先（' + S.settings.aiModel + '）· 失败自动降级苹果识别')
                        : '苹果语音识别（设备端优先，不联网）' };
     }
     try {

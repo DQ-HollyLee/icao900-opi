@@ -141,6 +141,7 @@ final class ViewController: UIViewController, WKScriptMessageHandler, WKNavigati
             pruneChatAudio: function (ids) { nb('pruneChatAudio', [ids]); },
             startTurn: function (ms) { nb('startTurn', [ms]); },
             stopTurn: function () { nb('stopTurn'); },
+            recB64: function (n) { nb('recB64', [n]); },
             cancelTurn: function () { nb('cancelTurn'); },
             aiTranscribe: function (u) { nb('aiTranscribe', [u]); }
           };
@@ -186,6 +187,7 @@ final class ViewController: UIViewController, WKScriptMessageHandler, WKNavigati
         case "stopTurn":        turn.stop()
         case "cancelTurn":      turn.cancel()
         case "aiTranscribe":    turn.aiTranscribe(str(0))
+        case "recB64":          turn.sendRecB64(str(0))
         case "chat":            chatClient.chat(str(0), base: str(1), model: str(2),
                                                 key: str(3), temp: dbl(4), tag: str(5))
         default: break
@@ -448,7 +450,7 @@ final class TurnEngine {
         lastLoudAt = 0
         noiseFloor = -1
         pcmLock.lock(); pcmData = []; pcmLock.unlock()
-        asrGot = aiEnabled || !asrEnabled    // 不识别则视为已完成
+        asrGot = !asrEnabled    // 不识别才视为已完成；识别与否由下面 startRecording 决定
 
         js("Host.onTurnStart&&Host.onTurnStart()")
         startRecording(mySeq)
@@ -578,9 +580,9 @@ final class TurnEngine {
             return
         }
 
-        // 识别器必须等引擎真的跑起来再挂：之前是在 engine.start() 之前建 task，
-        // 开头那段音频没人接，设备端识别器拿不到声音就直接回 No speech detected。
-        if asrEnabled && !aiEnabled, let rec = recognizer {
+        // 系统识别与云端转写**同时**跑：云端优先由前端决定，失败时这份本机结果就是兜底。
+        // 所以不再用 aiEnabled 把系统识别关掉（关掉就没了降级通道）。
+        if asrEnabled, let rec = recognizer {
             asrGot = false
             asrTriedOnline = false
             startAsr(onDevice: rec.supportsOnDeviceRecognition)
@@ -816,6 +818,27 @@ final class TurnEngine {
     private func emitAi(ok: Bool, text: String, msg: String, name: String) {
         let o: [String: Any] = ["ok": ok, "text": text, "msg": msg, "ai": true, "name": name]
         js("Host.onAiAsr&&Host.onAiAsr(\(json(o)))")
+    }
+
+    /// 把录音读成 base64 交给前端。
+    /// WKWebView 的 `<audio>` 加载自定义 scheme（app://）时拿不到 Range，
+    /// 未压缩 wav 会被判成不可播放 —— 用户看到的就是「回放失败」。
+    /// 改成前端用 data:audio/wav;base64 播放，彻底绕开 scheme 这一层。
+    func sendRecB64(_ name: String) {
+        let safe = (name as NSString).lastPathComponent
+        guard !safe.isEmpty, !safe.contains("..") else {
+            js("Host.onRecB64&&Host.onRecB64(\(json(["name": name, "b64": ""])))")
+            return
+        }
+        let f = recDir().appendingPathComponent(safe)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let data = (try? Data(contentsOf: f)) ?? Data()
+            let b64 = data.base64EncodedString()
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.js("Host.onRecB64&&Host.onRecB64(\(json(["name": safe, "b64": b64])))")
+            }
+        }
     }
 
     // MARK: 录音清理（对应 Android prune / trimRecDir）
