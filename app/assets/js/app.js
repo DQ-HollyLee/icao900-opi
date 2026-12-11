@@ -1365,8 +1365,10 @@
     var mixPool = real.filter(function (x) {
       return x.lv === 3 && (isMultiLv(x) || !isShort(x)) && !usedG2[x.n];
     });
+    /* 混入 0 / 1 / 2 句的概率 85% / 10% / 5%：
+     * 大部分试卷第 9~12 题是纯 4 级句，只有少数会掺进较长 3 级句。 */
     var r = Math.random();
-    var mix = r < 0.65 ? 0 : (r < 0.90 ? 1 : 2);
+    var mix = r < 0.85 ? 0 : (r < 0.95 ? 1 : 2);
     if (mix > mixPool.length) mix = mixPool.length;
     if (fourPool.length + mix < 4) mix = Math.max(0, 4 - fourPool.length);
     var g3mix = pickWeighted(mixPool, mix, function () { return 1; });
