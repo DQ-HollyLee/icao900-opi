@@ -68,7 +68,8 @@ bash ios/build_ios.sh          # → ios/dist/ICAO900-OPI-ios-<版本>.ipa
 - iOS 上**没有**本地 llama 模型（Qwen3-ASR），语音识别用**苹果系统接口**：
   先走设备端识别（`requiresOnDeviceRecognition`，不联网、不用开 Siri），失败自动换系统在线再试一次；
   仍失败时，若开启了「云端语音转写」则用它兜底，否则交卷后人工判分
-- iOS 26 / iPadOS 26 及以上使用新版设备端识别模型，旧系统用系统听写引擎
+- 识别统一用 `SFSpeechRecognizer`（en-US）：设备端优先（`requiresOnDeviceRecognition`），失败回落系统在线；
+  未使用 iOS 26 的 `SpeechAnalyzer`（见 `PROJECT.md` 11.6 的取舍说明）
 - **录音一律手动停止**：说完自己再点一次麦克风（和 Android 一致）。原生侧留 30 秒上限 +
   「检测到人声后静音 8 秒」兜底，不会把思考中的停顿当说完
 - **iPad 全尺寸适配**：`Info.plist` 的 `UIDeviceFamily` 已含 iPad，`@media` 在 720 / 1100 / 1300pt

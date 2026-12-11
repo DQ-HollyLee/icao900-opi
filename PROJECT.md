@@ -506,6 +506,35 @@ iPad 820/1024/1366pt 与 iPadOS 26 窗口化后的任意宽度都能命中。
 **自检**：selftest 105/105（新增 6 条浮层与手动停止断言）、opitest 49/49、chattest 25/25。
 版本 `1.4.0 (18)`；iOS `1.4.0`。
 
+## 11.6 关于 `SpeechAnalyzer`：为什么 1.4.0 还没换（澄清）
+
+**先纠正一处写错的文档**：README 原先写「iOS 26+ 走新版设备端识别模型」，
+`app/assets/js/app.js` 里也有句注释说「iOS 26+ 走 DictationTranscriber」。
+**实际代码里一个 `SpeechAnalyzer` 都没有**，iOS 侧始终是 `SFSpeechRecognizer`
+（`SFSpeechAudioBufferRecognitionRequest` + `requiresOnDeviceRecognition`）。
+1.4.0 的包内注释仍是旧表述（改注释会与已发布的 APK 不一致，留到下一版一起改）。
+
+**为什么不直接换**（iOS 26 三个模块的定位差异，这是关键）：
+
+| 模块 | 模型 | 面向 | 语言覆盖 |
+|---|---|---|---|
+| `DictationTranscriber` | **与 `SFSpeechRecognizer` 同一套端侧模型** | 短语音（旧接口的对位替代） | 同 SFSpeechRecognizer |
+| `SpeechTranscriber` | 新的长音频模型 | 会议、讲座、多人对话 | 与听写模块不同 |
+| `SpeechDetector` | — | 只做 VAD | — |
+
+我们的场景是「一句 5~15 秒」，对应 `DictationTranscriber` —— 而它跑的是**同一套模型**，
+换过去准确率基本持平，收益只在 API 层面（不必再判 `isAvailable`、能拿置信度、AsyncSequence 更好接）。
+真要提升准确率，得用 `SpeechTranscriber`，但它面向长音频，短句反而可能切分不当。
+
+**换 API 也治不了的两个病因**（也是 No speech detected 的常见真凶）：
+1. 语音识别权限被拒（`authorizationStatus != .authorized`）；
+2. 设备端英语模型未下载、且系统在线识别不可用（Siri/听写关闭或无网）。
+`SpeechAnalyzer` 同样要授权、同样要走 `AssetInventory` 下载模型，只是换了个入口。
+
+**结论**：1.4.0 先把采集管道修对（这才是三个 iOS 故障的共同根因）。
+若实测仍识别不出，顺序是：查权限/语言包 → 再考虑加 `DictationTranscriber` 分支（`if #available(iOS 26.0, *)`）
+→ 最后才考虑塞 Core ML / whisper.cpp（+150~500MB 体积，A 系列芯片 3~5 倍实时，得不偿失）。
+
 ## 12. 开源（1.0.0 转正）
 - 去掉全部"中飞 ICAO 帮手"音频署名（该音频并非其出品，与其无关），设置页底部只留"数据保存在本机"。
 - beta → 正式版：`1.0.0 (8)`，应用名 `ICAO900 OPI`，页面标题 `ICAO 900句 · OPI`，APK 名 `ICAO900-OPI.apk`。
