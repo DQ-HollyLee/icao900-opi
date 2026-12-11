@@ -611,3 +611,35 @@ iOS 则必须同时启动系统识别，否则降级通道根本不存在。
    - `head` 不是 `52 49 46 46 … 57 41 56 45`（RIFF…WAVE）→ 写盘有问题；
    - `play=0` → 会话被别的音频抢占，看同一行的 `cat/vol/out`；
    - 完全没有 `PLAY` 行 → 前端根本没调到 `playRec`，看 `ERR-JS` 与 `JS` 行。
+
+### 14.4 日志第一战：真正的元凶不是播放器（1.4.3）
+
+1.4.2 的日志（用户 iPad，iOS 27.2.1）关键三行：
+
+```
++14707ms [REC]  stop seq=2 url=app://local/rec/turn2.wav ms=3800 samples=60800 err=-
++16470ms [JS]   playRec turn2.wav
++16471ms [ERR-PLAY] 读不到文件 turn2.wav
+```
+
+写盘成功后 **1.7 秒**文件就没了 → 播放器换了几轮都没用，问题一直不在播放器。
+
+根因：`TurnEngine.prunePracticeKeep(_ keep: URL)` 用 **URL 相等**判断"该保留哪一个"：
+
+```swift
+for f in files where f != keep && !f.lastPathComponent.hasPrefix("exam_") { remove(f) }
+```
+
+`contentsOfDirectory(at:)` 返回的 URL 与 `appendingPathComponent` 拼出来的 URL
+并不保证相等（`/var` 与 `/private/var` 这类标准化差异），一旦不等，
+**刚录好的那一段会被当成"旧录音"删掉**。于是：
+1.4.0 `<audio>` 404、1.4.1 base64 读到空文件、1.4.2 原生 `Data(contentsOf:)` 抛错 ——
+三个版本同一个病根，只是报错位置不同。
+
+修法：
+1. 比较改 `lastPathComponent`（名字），不再比 URL；
+2. 写盘时在内存留一份 WAV（≤4MB），`cachedWav(name)` 作为回放兜底 ——
+   就算文件再次被清掉，当前这一段也能放；
+3. 日志补 `写盘后 exists=` / `清理后 exists=` / 读不到时的目录清单，下次可直接定位。
+
+教训：**"文件不存在"类报错必须先打印目录与 exists，再去怀疑播放器**。
