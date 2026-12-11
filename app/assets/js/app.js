@@ -229,6 +229,14 @@
   function unknownList() {
     return S.items.filter(function (x) { var p = pget(x.n); return p && p.st === 'unknown'; });
   }
+  /* 按进度分类：只要标记过「已掌握」或「未掌握」就算已练习，其余未练习。
+     S.items 本身按序号升序，filter 后仍保持序号顺序。 */
+  function markedOf(x) {
+    var p = pget(x.n);
+    return !!(p && (p.st === 'known' || p.st === 'unknown'));
+  }
+  function studiedList() { return S.items.filter(markedOf); }
+  function unstudiedList() { return S.items.filter(function (x) { return !markedOf(x); }); }
 
   /* ------------------------------------------------ 首页 */
   function levelList(lv) {
@@ -259,12 +267,13 @@
       '<div class="bar-item"><div class="t">未掌握 ' + uNow + '</div>' +
       '<div class="bar"><i style="width:' + pct(uNow, total) + '%;background:linear-gradient(90deg,#ffb37a,#ff7a6a)"></i></div></div></div></div>';
 
-    /* 两种分类方式：按章节 / 按等级（3、4 级里不含专家级 5 级） */
+    /* 三种分类方式：按章节 / 按等级 / 按进度（3、4 级里不含专家级 5 级） */
     html += '<div class="seg" id="homeSeg">' +
-      '<button data-htab="ch"' + (S.homeTab === 'lv' ? '' : ' class="on"') + '>按章节</button>' +
-      '<button data-htab="lv"' + (S.homeTab === 'lv' ? ' class="on"' : '') + '>按等级</button></div>';
+      '<button data-htab="ch"' + (S.homeTab === 'lv' || S.homeTab === 'progress' ? '' : ' class="on"') + '>按章节</button>' +
+      '<button data-htab="lv"' + (S.homeTab === 'lv' ? ' class="on"' : '') + '>按等级</button>' +
+      '<button data-htab="progress"' + (S.homeTab === 'progress' ? ' class="on"' : '') + '>按进度</button></div>';
 
-    if (S.homeTab !== 'lv') {
+    if (S.homeTab === 'ch') {
       html += '<div class="sec-title"><h2>章节练习</h2><span>按话题分类</span></div><div class="grid">';
       S.chapters.forEach(function (ch) {
         var list = chaptersOf(ch.id);
@@ -285,6 +294,33 @@
           '<div class="mt"><span>' + kn + '/' + ch.count + ' 掌握</span><span>' + (rs || ch.count + ' 句') + ' ›</span></div></button>';
       });
       html += '</div>';
+    } else if (S.homeTab === 'progress') {
+      html += '<div class="sec-title"><h2>按进度练习</h2><span>标记过即算已练习</span></div>';
+      var doneList = studiedList(), todoList = unstudiedList();
+      var pgInfo = [
+        { k: 'done', list: doneList, name: '已练习', tag: 'lv3',
+          desc: '标记过「已掌握」或「未掌握」的句子 · 按序号排列' },
+        { k: 'todo', list: todoList, name: '未练习', tag: 'lv4',
+          desc: '还没有任何标记的句子 · 按序号排列' }
+      ];
+      pgInfo.forEach(function (o) {
+        var key = 'pg:' + o.k;
+        var rs = resumeText(key);
+        var kn = o.k === 'done' ? o.list.filter(function (x) {
+          var p = pget(x.n); return p && p.st === 'known';
+        }).length : 0;
+        html += '<button class="lv-card" data-progress="' + o.k + '">' +
+          '<div class="lh"><span class="tag ' + o.tag + '">' + o.name + '</span>' +
+          '<span class="cnt">' + o.list.length + ' 句</span></div>' +
+          '<div class="d">' + o.desc + '</div>' +
+          '<div class="bar"><i style="width:' + (o.k === 'done' ? pct(kn, o.list.length) : 0) + '%"></i></div>' +
+          '<div class="f"><span>' + (o.k === 'done'
+            ? '已掌握 ' + kn + ' 句 · 未掌握 ' + (o.list.length - kn) + ' 句'
+            : '共 ' + o.list.length + ' 句待开始') + '</span>' +
+          '<span>' + (rs ? rs + ' ›' : '开始 ›') + '</span></div></button>';
+      });
+      html += '<div class="lv-note">按进度只分两组：只要被标记成「已掌握」或「未掌握」都算<b>已练习</b>，' +
+        '从没标记过的一律在<b>未练习</b>。两组都按句子序号排列，进入后可以直接从上次的位置继续。</div>';
     } else {
       html += '<div class="sec-title"><h2>按等级练习</h2><span>不含专家级</span></div>';
       var multi3 = l3.filter(isMultiLv).length, multi4 = l4.filter(isMultiLv).length;
@@ -378,6 +414,20 @@
         openDeck({ nums: arr.map(function (x) { return x.n; }),
           title: lvName(lv) + ' 句子', sub: lvName(lv) + ' · ' + arr.length + ' 句',
           kind: 'level', key: 'lv:' + lv });
+        return;
+      }
+      var pb = e.target.closest('[data-progress]');
+      if (pb) {
+        var pk = pb.getAttribute('data-progress');
+        var plist = pk === 'done' ? studiedList() : unstudiedList();
+        if (!plist.length) {
+          toast(pk === 'done' ? '还没有练习过的句子' : '所有句子都已标记，没有未练习的了');
+          return;
+        }
+        openDeck({ nums: plist.map(function (x) { return x.n; }),
+          title: pk === 'done' ? '已练习' : '未练习',
+          sub: (pk === 'done' ? 'STUDIED' : 'NOT STARTED') + ' · ' + plist.length + ' 句',
+          kind: 'progress', key: 'pg:' + pk });
         return;
       }
       var d = e.target.closest('[data-deck]');

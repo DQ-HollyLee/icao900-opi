@@ -221,6 +221,34 @@ async function run() {
   d.querySelector('[data-htab="ch"]') && d.querySelector('[data-htab="ch"]').click();
   await wait(200);
 
+  // 5d) 按进度分类：已练习 / 未练习，按序号排列
+  d.querySelector('[data-htab="progress"]').click();
+  await wait(400);
+  var pcs = d.querySelectorAll('[data-progress]');
+  ok('按进度有两张卡（已练习 / 未练习）', pcs.length === 2);
+  var prog = JSON.parse(localStorage.getItem('icao900.progress') || '{}');
+  function marked(n) { var p = prog[String(n)]; return !!(p && (p.st === 'known' || p.st === 'unknown')); }
+  var markN = data.items.filter(function (x) { return marked(x.n); }).length;
+  var dc = +pcs[0].querySelector('.cnt').textContent.replace(/\D/g, '');
+  var tc = +pcs[1].querySelector('.cnt').textContent.replace(/\D/g, '');
+  ok('已练习数 = 已标记句数', dc === markN, dc + ' vs ' + markN);
+  ok('已练习 + 未练习 = 900', dc + tc === 900, dc + '+' + tc);
+  ok('两张卡分别是「已练习」「未练习」',
+     pcs[0].querySelector('.tag').textContent.indexOf('已练习') >= 0 &&
+     pcs[1].querySelector('.tag').textContent.indexOf('未练习') >= 0);
+  var firstUn = data.items.filter(function (x) { return !marked(x.n); })[0].n;
+  pcs[1].click();
+  await wait(500);
+  var unTitle = d.querySelector('.p-bar .mid .t').textContent;
+  var unSub = d.querySelector('.p-bar .mid .s').textContent;
+  ok('未练习卡进入后标题正确', unTitle === '未练习', unTitle);
+  ok('未练习按序号排列（首句是最小未标记编号）',
+     new RegExp('No\\.' + firstUn + '\\b').test(unSub), unSub + ' 期望 No.' + firstUn);
+  d.querySelector('#btnBack').click();
+  await wait(300);
+  d.querySelector('[data-htab="ch"]') && d.querySelector('[data-htab="ch"]').click();
+  await wait(200);
+
   // 6) 组卷
   d.querySelector('[data-tab="exam"]').click();
   await wait(500);
