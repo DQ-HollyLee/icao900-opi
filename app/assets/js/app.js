@@ -2838,6 +2838,11 @@
       { role: 'user', content: '考官问题：' + q.q + '\n考生回答（语音转写）：' + transcript +
         '\n\n请按六方面打分并给一句简评。严格按 JSON 输出。' }
     ];
+    if (!chatReady()) {                       // 中途被关掉开关就不再联网
+      toast('云端模型开关已关闭');
+      N.onChat({ ok: false, tag: 'score:' + oc.i, msg: '云端模型开关已关闭' });
+      return;
+    }
     C.chat(JSON.stringify(messages), S.settings.chatBase, S.settings.chatModel,
       S.settings.chatKey, 0.2, 'score:' + oc.i);
   }
@@ -2951,6 +2956,10 @@
       { role: 'system', content: CHAT_FINAL_SYS },
       { role: 'user', content: '话题：' + oc.topics.join('、') + '\n' + lines }
     ];
+    if (!chatReady()) {
+      N.onChat({ ok: false, tag: 'final', msg: '云端模型开关已关闭，未生成总评' });
+      return;
+    }
     C.chat(JSON.stringify(messages), S.settings.chatBase, S.settings.chatModel,
       S.settings.chatKey, 0.5, 'final');
   }
