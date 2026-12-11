@@ -44,6 +44,16 @@ def to_app_level(lo, hi):
     return 4
 
 
+def toks(s):
+    s = s.lower()
+    s = re.sub(r'[^a-z0-9]+', ' ', s)
+    return frozenset(s.split())
+
+
+def jaccard(a, b):
+    return len(a & b) / max(1, len(a | b))
+
+
 def similarity(a, b):
     # 简易相似度：token 级 Jaccard + 长度惩罚，够用且不依赖 difflib 的慢路径
     import difflib
@@ -122,11 +132,24 @@ def main(argv):
         review.append([n, it['en'], it['lv'], lv, 'near',
                        'guide#%d' % guide_num, '手册漏标级'])
 
-    # ---------- 3) 手册完全没有：编号邻近推断 ----------
+    # ---------- 3) 手册完全没有：原文相似优先，否则编号邻近 ----------
+    graded = [(toks(e['en']), e) for e in E if e['lo']]
     known = {n: v[0] for n, v in result.items() if v[0]}
+
     for it in items:
         n = it['n']
         if n in known:
+            continue
+        a = toks(it['en']); tw = collections.defaultdict(float); bestj = 0.0
+        for bt, e in graded:
+            j = jaccard(a, bt)
+            if j >= 0.20:
+                tw[to_app_level(e['lo'], e['hi'])] += j * j
+                bestj = max(bestj, j)
+        if tw and bestj >= 0.40:
+            lv = max(tw.items(), key=lambda x: x[1])[0]
+            result[n] = (lv, 'text', '原文最相近 %.2f' % bestj)
+            review.append([n, it['en'], it['lv'], lv, 'text', '-', '手册未收录(按相近句)'])
             continue
         votes = []
         for d in range(1, 40):
@@ -137,13 +160,13 @@ def main(argv):
                 break
         if votes:
             w = collections.defaultdict(float)
-            for lv, d in votes:
-                w[lv] += 1.0 / d
+            for lv2, d in votes:
+                w[lv2] += 1.0 / d
             lv = max(w.items(), key=lambda x: x[1])[0]
         else:
             lv = 4
-        result[n] = (lv, 'number', '编号邻近推断 %s' % votes[:5])
-        review.append([n, it['en'], it['lv'], lv, 'number', '-', '手册未收录'])
+        result[n] = (lv, 'number', '编号邻近推断')
+        review.append([n, it['en'], it['lv'], lv, 'number', '-', '手册未收录(按编号邻近)'])
 
     # ---------- 应用 ----------
     changed = 0
@@ -156,7 +179,7 @@ def main(argv):
     dist = collections.Counter(it['lv'] for it in items)
     src = collections.Counter(result[it['n']][1] for it in items)
     print('官方定级 %d / 同册推断 %d / 编号推断 %d' %
-          (src['official'], src['near'], src['number']))
+          (src["official"], src["near"], src["number"] + src["text"]))
     print('新分布:', dict(sorted(dist.items())))
     print('改动句子:', changed)
     old = collections.Counter()
