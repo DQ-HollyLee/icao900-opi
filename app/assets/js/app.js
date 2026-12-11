@@ -798,6 +798,14 @@
      那一轮会被丢掉（表现：点了没反应、或录成了上一段）。 */
   function abortTurn() {
     var t = S.turn;
+    /* 自检若被打断（切页/退出设置），浮层必须一起收掉，否则会一直盖在界面上 */
+    if (S.asrProbe) {
+      S.asrProbe = false;
+      S.probeInRec = false;
+      S.probeStopped = true;
+      probeMask(false);
+      if (S.probeTimer) { clearTimeout(S.probeTimer); S.probeTimer = 0; }
+    }
     if (!t) return;
     if (t.iv) { clearInterval(t.iv); t.iv = 0; }
     if (t.recording && B && B.cancelTurn) { try { B.cancelTurn(); } catch (e) {} }
@@ -844,13 +852,15 @@
     S.turn = { recording: true, ctx: S.ctx, rec: null, asr: null, t0: Date.now() };
     $('#btnRec').classList.add('recording');
     var chatTurn = (S.ctx === 'opichat');
-    var manualStop = chatTurn || (S.ctx === 'opi');   // 模拟对话与 OPI 练习均手动停止，说完自己点第二次
+    /* 一律手动停止：说完再点一次麦克风。静音自动收会把思考中的停顿腰斩，
+       而且各端表现不一致；安全上限交给原生（30 秒 + 说完 8 秒无人声兜底）。 */
+    var manualStop = true;
     $('#recTitle').textContent = chatTurn ? '正在作答…' : '正在录音…';
     $('#recDesc').textContent = chatTurn
       ? '说完请再点一次麦克风，结束并交给考官评分'
-      : (S.ctx === 'opi' ? '说完请再点一次麦克风结束' : '读完会自动停下，也可以再点一次结束');
+      : '说完请再点一次麦克风结束（最长 30 秒）';
     try {
-      if (B.setAutoStop) B.setAutoStop(!manualStop);   // 仅 900 句练习与考试自动收
+      if (B.setAutoStop) B.setAutoStop(!manualStop);   // 前端不再启用静音自动收
       if (B.setClip) {
         var clip = '';
         if (S.ctx === 'exam' && S.exam) {
@@ -1018,12 +1028,28 @@
       bars[i].style.opacity = i < k ? 0.9 : 0.35;
     }
   };
+  /* 原生回报的真实采集格式：iPad 上排查「录不到声音」全靠这三个数 */
+  N.onDiag = function (o) {
+    if (o && typeof o === 'object') S.diag = o;
+  };
   N.onRecord = function (o) {
     if (!S.turn) S.turn = {};
+    /* 自检已超时/被手动取消后才到的录音：丢掉，别让它进入考试或练习流程 */
+    if (S.probeStopped) {
+      S.probeStopped = false;
+      S.turn.recording = false;
+      return;
+    }
     if (!o.url) {
       /* 没录到（设备失败 / 页面切走 / 中途被打断）：复位并明确提示，
          否则会一直停在"识别中…" */
       var why = o.err || '没有录到声音';
+      if (S.asrProbe) {           // 自检途中失败：把浮层和定时器一起收掉
+        S.asrProbe = false;
+        S.probeInRec = false;
+        probeMask(false);
+        if (S.probeTimer) { clearTimeout(S.probeTimer); S.probeTimer = 0; }
+      }
       resetTurn();
       toast(why + '，请重试');
       return;
@@ -1031,8 +1057,14 @@
     S.turn.rec = { url: o.url, ms: o.ms, voicedMs: o.voicedMs,
                    inPeakDb: o.inPeakDb, outPeakDb: o.outPeakDb, rmsDb: o.rmsDb,
                    gainDb: o.gainDb, src: o.src, rate: o.rate };
+    if (o.tap || o.inRate) S.diag = { tap: o.tap || 0, inRate: o.inRate || 0, inCh: o.inCh || 0 };
     rememberRec(S.turn.rec);
     if (S.asrProbe) {
+      S.probeInRec = false;
+      S.probeWaitAsr = false;
+      // 录音已经拿到：浮层改成「正在识别」，一直留到结果回来（最多 30 秒）
+      probeMask(true, '正在识别…', '录音已收到，正在等识别结果', false);
+      startProbeTimer(30000, '没有收到识别结果，本次测试已结束');
       if (S.probeTarget === 'local' && localUsable()) requestLocal();
       else if (aiReady()) requestAi();
       return;
@@ -1111,11 +1143,59 @@
 
   function probeDone(o) {
     S.asrProbe = false;
+    probeMask(false);
+    if (S.probeTimer) { clearTimeout(S.probeTimer); S.probeTimer = 0; }
     S.lastAsrMsg = o.ok
       ? ('识别成功：' + (o.text || '').slice(0, 40))
       : (o.msg || '识别失败');
-    toast(o.ok ? ('识别到：' + o.text) : ('识别失败：' + (o.msg || '未知原因')));
+    var pm = (o.msg || '未知原因').replace(/^识别失败[:：]?\s*/, '');
+    toast(o.ok ? ('识别到：' + o.text) : ('识别失败：' + pm));
     if (S.view === 'settings') renderSettings();
+  }
+
+  /* ---------------- 设置页「测试识别 / 测试本地识别」的录音浮层 ----------------
+     以前点了只弹一句 toast 就把界面交还给原生，一旦识别链路卡住，
+     用户只看到「正在测试，请稍候」，既没有录音状态也没有退路。
+     现在给一个常驻浮层：看得见在录、随时能停、超时自动收。 */
+  function probeMask(show, title, desc, stoppable) {
+    var old = document.getElementById('probeMask');
+    if (old && old.parentNode) old.parentNode.removeChild(old);
+    if (!show) return;
+    var m = document.createElement('div');
+    m.id = 'probeMask';
+    m.className = 'probe-mask';
+    m.innerHTML = '<div class="probe-card">' +
+      '<div class="probe-dot"></div>' +
+      '<div class="probe-t">' + esc(title || '正在录音') + '</div>' +
+      '<div class="probe-d">' + esc(desc || '') + '</div>' +
+      (stoppable === false ? '' : '<button class="btn-primary" id="probeStop" style="margin-top:6px">停止并识别</button>') +
+      '</div>';
+    document.body.appendChild(m);
+    var sb = document.getElementById('probeStop');
+    if (sb) sb.onclick = function () {
+      if (!S.asrProbe) { probeMask(false); return; }
+      probeMask(true, '正在识别…', '已停止录音，正在等识别结果', false);
+      S.probeWaitAsr = true;
+      try { if (B.stopTurn) B.stopTurn(); } catch (e) {}
+      startProbeTimer(30000, '没有收到识别结果，本次测试已结束');
+    };
+  }
+
+  function startProbeTimer(ms, msg) {
+    if (S.probeTimer) clearTimeout(S.probeTimer);
+    S.probeTimer = setTimeout(function () {
+      S.probeTimer = 0;
+      if (!S.asrProbe) return;
+      S.asrProbe = false;
+      S.probeStopped = true;          // 之后迟到的录音/结果直接丢掉
+      if (S.probeInRec) {             // 还卡在录音阶段就主动收掉，别让麦克风一直被占着
+        S.probeInRec = false;
+        try { if (B && B.stopTurn) B.stopTurn(); } catch (e) {}
+      }
+      probeMask(false);
+      toast(msg);
+      if (S.view === 'settings') renderSettings();
+    }, ms);
   }
 
   /* AI 转写是否可用（开关 + 三项配置齐全） */
@@ -2005,9 +2085,11 @@
 
     var av = asrStatus();
     html += '<div class="set-group">' +
-      '<div class="set-row"><div class="g"><div class="t">本机识别服务</div>' +
+      '<div class="set-row"><div class="g"><div class="t">' + (IS_IOS ? '语音识别服务' : '本机识别服务') + '</div>' +
       '<div class="d" style="color:' + (av.ok ? 'var(--green)' : 'var(--red)') + '">' + av.txt +
-      (S.lastAsrMsg ? '<br>上次：' + esc(S.lastAsrMsg) : '') + '</div></div></div>' +
+      (S.lastAsrMsg ? '<br>上次：' + esc(S.lastAsrMsg) : '') +
+      (S.diag && S.diag.tap ? '<br>采集诊断：' + esc(S.diag.tap) + ' 批 · ' +
+        S.diag.inRate + 'Hz / ' + S.diag.inCh + 'ch' : '') + '</div></div></div>' +
       '<div class="set-row" style="border:0"><button class="mini" id="btnTestAsr">测试识别</button></div></div>';
 
     if (IS_IOS) {
@@ -2195,18 +2277,25 @@
   /* 设置页的"测试识别"：录一小段，直接把识别结果/失败原因弹出来 */
   function testAsr() {
     if (!B) { toast('预览模式不支持语音识别'); return; }
-    if (S.asrProbe) { toast('正在测试，请稍候'); return; }
+    if (S.asrProbe) { toast('正在录音，请先点浮层里的「停止并识别」'); return; }
     S.asrProbe = true;
     S.probeTarget = 'system';
+    S.probeWaitAsr = false;
+    S.probeInRec = true;
     try {
       if (B.setClip) B.setClip('');
+      if (B.setAutoStop) B.setAutoStop(true);   // 自检固定短音，别继承练习/考试的手动模式
       if (B.setAsrEnabled) B.setAsrEnabled(!(localUsable() && S.settings.localAsr));
       syncAi();
+      probeMask(true, '正在录音', localReady() ? '请朗读一句英文，录完用本地模型转写（最多 8 秒）'
+        : (aiReady() ? '请朗读一句英文，录完用 AI 转写（最多 8 秒）'
+          : '请朗读一句英文（最多 8 秒，不说话也会自动结束）'));
+      startProbeTimer(8000, '录音超时，已自动结束');
       B.startTurn(4000);
-      toast(localReady() ? '请朗读一句英文，将用本地模型转写'
-        : (aiReady() ? '请朗读一句英文，将用 AI 转写' : '请朗读一句英文，说完自动结束'));
     } catch (e) {
       S.asrProbe = false;
+      S.probeInRec = false;
+      probeMask(false);
       toast('录音启动失败');
     }
   }
@@ -2215,17 +2304,23 @@
   function testLocal() {
     if (!B || !B2) { toast('当前版本没有本地识别组件'); return; }
     if (!localUsable()) { toast('模型还没备好'); return; }
-    if (S.asrProbe) { toast('正在测试，请稍候'); return; }
+    if (S.asrProbe) { toast('正在录音，请先点浮层里的「停止并识别」'); return; }
     S.asrProbe = true;
     S.probeTarget = 'local';
+    S.probeWaitAsr = false;
+    S.probeInRec = true;
     try {
       if (B.setClip) B.setClip('');
+      if (B.setAutoStop) B.setAutoStop(true);
       if (B.setAsrEnabled) B.setAsrEnabled(false);   // 本地模式不用系统识别
       if (B.setAi) B.setAi(false, '', '', '');
+      probeMask(true, '正在录音', '请朗读一句英文，录完用本地模型转写（最多 8 秒）');
+      startProbeTimer(8000, '录音超时，已自动结束');
       B.startTurn(4000);
-      toast('请朗读一句英文，录完用本地模型转写');
     } catch (e) {
       S.asrProbe = false;
+      S.probeInRec = false;
+      probeMask(false);
       toast('录音启动失败');
     }
   }

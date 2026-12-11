@@ -368,6 +368,10 @@ async function run() {
   d.querySelector('#btnRec').click();
   await wait(350);
   var wasRec = d.querySelector('#btnRec').classList.contains('recording');
+  ok('练习录音是手动停止（不再静音自动收）', d.defaultView.__autoStop === false,
+     'autoStop=' + d.defaultView.__autoStop);
+  ok('录音提示写了「再点一次」', /再点一次/.test(d.querySelector('#recDesc').textContent),
+     d.querySelector('#recDesc').textContent);
   d.querySelector('#btnBack').click();
   await wait(500);
   ok('录音中返回会收掉录音态', wasRec && !!d.querySelector('.ch-card'),
@@ -384,6 +388,30 @@ async function run() {
   ok('设置页有 AI 地址/模型/Key 输入',
      !!d.querySelector('#aiBase') && !!d.querySelector('#aiModel') && !!d.querySelector('#aiKey'));
   ok('设置页有录音诊断（排查声音小）', /录音诊断/.test(d.body.innerText));
+
+  // 12) 测试识别：必须出现可停止的录音浮层（旧版只弹一句 toast，卡住时无路可退）
+  var tas = d.querySelector('#btnTestAsr');
+  ok('设置页有「测试识别」按钮', !!tas);
+  if (tas) {
+    tas.click();
+    await wait(250);
+    var pm = d.querySelector('#probeMask');
+    ok('点测试识别出现录音浮层', !!pm);
+    ok('浮层里有「停止并识别」', !!(pm && d.querySelector('#probeStop')));
+    if (d.querySelector('#probeStop')) {
+      d.querySelector('#probeStop').click();
+      await wait(250);
+      var pm2 = d.querySelector('#probeMask');
+      ok('点停止后进入「正在识别」且不再显示停止键',
+         !!pm2 && /正在识别/.test(pm2.innerText) && !d.querySelector('#probeStop'));
+    }
+    // 切页应把浮层和定时器一起收掉（否则会一直盖在界面上）
+    d.querySelector('[data-tab="home"]') && d.querySelector('[data-tab="home"]').click();
+    await wait(300);
+    ok('切页后录音浮层已收起', !d.querySelector('#probeMask'));
+    d.querySelector('[data-tab="settings"]').click();
+    await wait(300);
+  }
 
   // 12) 云端开关：默认关闭，开启前必须弹 token 用量警告
   var swAi = d.querySelector('[data-tog="ai"]'), swChat = d.querySelector('[data-tog="chat"]');

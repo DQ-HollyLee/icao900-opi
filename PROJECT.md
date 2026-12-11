@@ -461,6 +461,51 @@ PDF 在页面里以"转图片预览"呈现，真实文件是 `__local/...pdf`；
 **1.3.1**：补一个守卫 —— 模拟对话中途把开关关掉时，评分/总评请求不再发出（此前会漏一次请求），
 直接按失败回调走完流程。版本 `1.3.1 (17)`。
 
+## 11.5 iOS 音频链路重做与 iPad 真机适配（1.4.0）
+
+真机（iPad）反馈四个问题，根因都在手工打包与音频链路上，逐条定位：
+
+**① iPad 被当成 iPhone（兼容模式）**
+`build_ios.sh` 用 `swiftc` 手工编译、手工拼 `.app`，没有 Xcode 构建系统自动注入的
+`UIDeviceFamily`。缺这个键时 iOS 会把应用按 iPhone 尺寸（约 430pt 宽）居中渲染在黑底上，
+`@media (min-width: 720px)` 永远不成立 —— 看起来就是"完全没适配"。
+补 `UIDeviceFamily = [1, 2]`。CSS 宽屏档（720 / 1100 两档）随之生效：
+iPad 820/1024/1366pt 与 iPadOS 26 窗口化后的任意宽度都能命中。
+
+**② 录音回放失败**
+`AssetSchemeHandler` 只回 `200` 全量。`<audio>` 背后是 AVPlayer，它一定先发
+`Range: bytes=0-1` 探测；只能拿到 200 时会把资源当成不可 seek 的流，未压缩的 wav 直接解不出来。
+新增 `parseRange` + `206 Partial Content`（`Content-Range` / `Accept-Ranges`），
+顺带补齐非 Range 请求的 `Accept-Ranges`。
+
+**③ 语音识别始终 No speech detected**
+两处叠加：
+- `handleBuffer` 第一行是 `guard let conv = converter`，`AVAudioConverter` 返回 nil 时**整段跳过后面的
+  `recRequest.append`**，识别器一个字节都收不到；
+- `recognitionTask` 在 `engine.start()` 之前创建，开头那段音频没人接。
+
+改为：手写线性插值降采样到 16k（不依赖 `AVAudioConverter`，它只在 Int16 外接设备时兜底）；
+识别与写文件共用**同一批 16k 样本**（`pcm16Buffer` 重建成 Int16 buffer 再 append）；
+识别任务挪到 `engine.start()` 成功之后。
+
+**④ 停止时机**
+`stopAsr` 原来是 `endAudio()` 后立刻 `cancel()`，final 结果被自己扔掉，前端只能等 4.5s 超时。
+改为 endAudio 后留 5s 收结果、兜底超时放到 6s；切页/中断才走 `stopAsr(immediate: true)`。
+
+**⑤ 手动停止**
+安卓与 iOS 的静音阈值其实都是 1200ms，差异在 `autoStop`。现在前端一律
+`setAutoStop(false)`：说完自己再点一次麦克风。原生侧留两道保险 —— 30 秒上限 +
+「检测到人声后静音 8 秒」兜底，避免忘点一路录空。iOS 同时把固定阈值 0.012 换成
+安卓那套自适应底噪（`max(0.0035, 底噪×2.5)`），小声说话不再被判成静音。
+
+**⑥ 设置页「测试识别」卡死**
+只弹一句 toast 就把界面交回原生，且 `setAutoStop` 继承了上一次练习时的值（false = 手动），
+于是录音一直不停、界面毫无反馈。现在给常驻浮层：看得见在录、随时「停止并识别」、
+录音 8 秒 / 转写 30 秒两级超时，切页时连同定时器一起收掉。
+
+**自检**：selftest 105/105（新增 6 条浮层与手动停止断言）、opitest 49/49、chattest 25/25。
+版本 `1.4.0 (18)`；iOS `1.4.0`。
+
 ## 12. 开源（1.0.0 转正）
 - 去掉全部"中飞 ICAO 帮手"音频署名（该音频并非其出品，与其无关），设置页底部只留"数据保存在本机"。
 - beta → 正式版：`1.0.0 (8)`，应用名 `ICAO900 OPI`，页面标题 `ICAO 900句 · OPI`，APK 名 `ICAO900-OPI.apk`。

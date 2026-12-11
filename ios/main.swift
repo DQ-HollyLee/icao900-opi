@@ -223,10 +223,40 @@ final class AssetSchemeHandler: NSObject, WKURLSchemeHandler {
     }
     private var boxes = [ObjectIdentifier: Box]()   // 只在主线程访问
 
+    /// 解析 `Range: bytes=start-end`（也支持 `bytes=-N` 与 `bytes=N-`）。
+    /// 返回 nil 表示没有 Range 或格式不认识 → 走 200 全量。
+    private static func parseRange(_ header: String?, total: Int) -> (start: Int, end: Int)? {
+        guard total > 0, let h = header else { return nil }
+        let trimmed = h.trimmingCharacters(in: .whitespaces)
+        guard trimmed.lowercased().hasPrefix("bytes=") else { return nil }
+        let first = trimmed.dropFirst("bytes=".count)
+            .split(separator: ",", maxSplits: 1, omittingEmptySubsequences: true).first.map(String.init) ?? ""
+        let parts = first.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return nil }
+        let a = String(parts[0]).trimmingCharacters(in: .whitespaces)
+        let b = String(parts[1]).trimmingCharacters(in: .whitespaces)
+        var start = 0
+        var end = total - 1
+        if a.isEmpty {
+            guard let n = Int(b), n > 0 else { return nil }
+            start = max(0, total - n)
+        } else {
+            guard let n = Int(a), n >= 0 else { return nil }
+            start = n
+            if !b.isEmpty {
+                guard let m = Int(b) else { return nil }
+                end = min(m, total - 1)
+            }
+        }
+        guard start <= end, start < total else { return nil }
+        return (start, end)
+    }
+
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
         let box = Box()
         boxes[ObjectIdentifier(task)] = box
         let url = task.request.url
+        let rangeHeader = task.request.value(forHTTPHeaderField: "Range")
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Self.resolve(url)
@@ -234,20 +264,37 @@ final class AssetSchemeHandler: NSObject, WKURLSchemeHandler {
                 guard let self = self else { return }
                 self.boxes.removeValue(forKey: ObjectIdentifier(task))
                 guard !box.cancelled, !box.finished else { return }
+                let reqURL = url ?? URL(string: "app://local/")!
                 switch result {
                 case .ok(let data, let mime):
-                    let resp = HTTPURLResponse(url: url ?? URL(string: "app://local/")!,
-                                               statusCode: 200, httpVersion: "HTTP/1.1",
-                                               headerFields: ["Content-Type": mime,
-                                                              "Content-Length": "\(data.count)",
-                                                              "Cache-Control": "no-cache"])!
-                    task.didReceive(resp)
-                    task.didReceive(data)
-                    task.didFinish()
+                    // <audio> 背后是 AVPlayer，它几乎一定会先发 Range 探测（bytes=0-1）。
+                    // 只回 200 全量时 WKWebView 会把它当成不可 seek 的流，未压缩的 wav 尤其容易
+                    // 直接解不出来 —— 用户看到的就是「回放失败」。这里补 206 Partial Content。
+                    let total = data.count
+                    if let rg = Self.parseRange(rangeHeader, total: total), rg.end >= rg.start {
+                        let sub = data.subdata(in: rg.start..<(rg.end + 1))
+                        let resp = HTTPURLResponse(url: reqURL, statusCode: 206, httpVersion: "HTTP/1.1",
+                                                   headerFields: ["Content-Type": mime,
+                                                                  "Content-Length": "\(sub.count)",
+                                                                  "Content-Range": "bytes \(rg.start)-\(rg.end)/\(total)",
+                                                                  "Accept-Ranges": "bytes",
+                                                                  "Cache-Control": "no-cache"])!
+                        task.didReceive(resp)
+                        task.didReceive(sub)
+                        task.didFinish()
+                    } else {
+                        let resp = HTTPURLResponse(url: reqURL, statusCode: 200, httpVersion: "HTTP/1.1",
+                                                   headerFields: ["Content-Type": mime,
+                                                                  "Content-Length": "\(total)",
+                                                                  "Accept-Ranges": "bytes",
+                                                                  "Cache-Control": "no-cache"])!
+                        task.didReceive(resp)
+                        task.didReceive(data)
+                        task.didFinish()
+                    }
                     box.finished = true
                 case .notFound:
-                    let resp = HTTPURLResponse(url: url ?? URL(string: "app://local/")!,
-                                               statusCode: 404, httpVersion: "HTTP/1.1",
+                    let resp = HTTPURLResponse(url: reqURL, statusCode: 404, httpVersion: "HTTP/1.1",
                                                headerFields: ["Content-Type": "text/plain"])!
                     task.didReceive(resp)
                     task.didReceive(Data())
@@ -351,6 +398,11 @@ final class TurnEngine {
     private let engine = AVAudioEngine()
     private var outFormat: AVAudioFormat?
     private var converter: AVAudioConverter?
+    /// 真实采集格式与 tap 次数：回报给前端诊断（iPad 上排查「录不到声音」全靠它）
+    private var inRate: Double = 0
+    private var inCh = 0
+    private var tapCount = 0
+    private var noiseFloor: Double = -1
     private var recognizer: SFSpeechRecognizer?
     private var recRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recTask: SFSpeechRecognitionTask?
@@ -394,6 +446,7 @@ final class TurnEngine {
         voicedMs = 0
         firstLoudAt = 0
         lastLoudAt = 0
+        noiseFloor = -1
         pcmLock.lock(); pcmData = []; pcmLock.unlock()
         asrGot = aiEnabled || !asrEnabled    // 不识别则视为已完成
 
@@ -417,7 +470,11 @@ final class TurnEngine {
 
         var urlStr = ""
         var ms = dur
-        if !data.isEmpty {
+        var errMsg = ""
+        if data.isEmpty {
+            // 采不到样本时不再静默返回空 url（前端只会说一句「还没有录音」，无从排查）
+            errMsg = "没有采集到音频（tap \(tapCount) 次，\(Int(inRate))Hz / \(inCh)ch）"
+        } else {
             data = normalize(data)
             let dir = recDir()
             let name = clipName ?? ("turn\(seq)")
@@ -430,6 +487,8 @@ final class TurnEngine {
                     prunePracticeKeep(file)
                 }
                 trimRecDir(dir)
+            } else {
+                errMsg = "录音写入失败"
             }
         }
         let o: [String: Any] = [
@@ -440,14 +499,16 @@ final class TurnEngine {
             "inPeakDb": (lastInPeakDb * 10).rounded() / 10,
             "outPeakDb": (lastOutPeakDb * 10).rounded() / 10,
             "rmsDb": (lastRmsDb * 10).rounded() / 10,
-            "src": "MIC", "rate": 16000
+            "src": "MIC", "rate": 16000,
+            "tap": tapCount, "inRate": Int(inRate), "inCh": inCh,
+            "err": errMsg
         ]
         js("Host.onRecord&&Host.onRecord(\(json(o)))")
 
-        // 识别结果迟迟不来时兜底通知前端
+        // 识别结果迟迟不来时兜底通知前端（endAudio 后最多再等 5s 出 final，这里留 6s）
         if asrEnabled && !aiEnabled {
             let mySeq = seq
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6.0) { [weak self] in
                 guard let self = self, mySeq == self.seq, !self.asrGot else { return }
                 self.asrGot = true
                 self.emitAsr(ok: false, text: "", msg: "语音识别超时，请重试或改用 AI 识别")
@@ -457,14 +518,14 @@ final class TurnEngine {
 
     func cancel() {
         stopRecording()
-        stopAsr()
+        stopAsr(immediate: true)
     }
 
     /// 切后台 / 来电中断：半截数据丢掉并复位前端
     func hardStop() {
         let wasBusy = recording
         stopRecording()
-        stopAsr()
+        stopAsr(immediate: true)
         if wasBusy {
             pcmLock.lock(); pcmData = []; pcmLock.unlock()
             js("Host.onTurnAbort&&Host.onTurnAbort('录音被中断')")
@@ -481,7 +542,9 @@ final class TurnEngine {
         let sess = AVAudioSession.sharedInstance()
         do {
             try sess.setCategory(.playAndRecord, mode: .default,
-                                 options: [.defaultToSpeaker, .allowBluetooth])
+                                 options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP])
+            // 请系统直接按 16k 采集，能省掉一次重采样；设备不支持时系统会自动回落，不报错。
+            try? sess.setPreferredSampleRate(16000)
             try sess.setActive(true)
         } catch {
             js("Host.onError&&Host.onError('音频会话启动失败：\(esc(error.localizedDescription))')")
@@ -491,23 +554,15 @@ final class TurnEngine {
         let input = engine.inputNode
         let inFmt = input.outputFormat(forBus: 0)
         guard inFmt.sampleRate > 0, inFmt.channelCount > 0 else {
-            js("Host.onError&&Host.onError('录音设备初始化失败')")
+            js("Host.onError&&Host.onError('录音设备初始化失败（采样率 \(Int(inFmt.sampleRate))、声道 \(inFmt.channelCount)）')")
             return
         }
-        let out = AVAudioFormat(standardFormatWithSampleRate: TurnEngine.rate, channels: 1)!
-        outFormat = out
-        converter = AVAudioConverter(from: inFmt, to: out)
-
+        inRate = inFmt.sampleRate
+        inCh = Int(inFmt.channelCount)
+        outFormat = AVAudioFormat(standardFormatWithSampleRate: TurnEngine.rate, channels: 1)
+        converter = outFormat.flatMap { AVAudioConverter(from: inFmt, to: $0) }
+        tapCount = 0
         recording = true
-
-        // 识别与录音共用这条引擎（Android：先录音再开识别）
-        // 不再用 rec.isAvailable 卡门槛：它在「设备端语言包未装」时会误报不可用，
-        // 结果整段录音根本没有发起识别，前端只能拿到空结果。
-        if asrEnabled && !aiEnabled, let rec = recognizer {
-            asrGot = false
-            asrTriedOnline = false
-            startAsr(onDevice: rec.supportsOnDeviceRecognition)
-        }
 
         input.installTap(onBus: 0, bufferSize: 4096, format: inFmt) { [weak self] buffer, _ in
             guard let self = self, self.recording, mySeq == self.seq else { return }
@@ -519,8 +574,19 @@ final class TurnEngine {
         } catch {
             recording = false
             input.removeTap(onBus: 0)
-            js("Host.onError&&Host.onError('无法启动录音')")
+            js("Host.onError&&Host.onError('无法启动录音：\(esc(error.localizedDescription))')")
+            return
         }
+
+        // 识别器必须等引擎真的跑起来再挂：之前是在 engine.start() 之前建 task，
+        // 开头那段音频没人接，设备端识别器拿不到声音就直接回 No speech detected。
+        if asrEnabled && !aiEnabled, let rec = recognizer {
+            asrGot = false
+            asrTriedOnline = false
+            startAsr(onDevice: rec.supportsOnDeviceRecognition)
+        }
+        // 把真实采集格式回报给前端（设置页「录音诊断」用得上）
+        js("Host.onDiag&&Host.onDiag(\(json(["inRate": Int(inRate), "inCh": inCh, "tap": 0])))")
     }
 
     private func stopRecording() {
@@ -531,29 +597,13 @@ final class TurnEngine {
         converter = nil
     }
 
-    /// 每个 tap 回调：降采样到 16k 单声道，算电平 / 静音检测 / 超时停
+    /// 每个 tap 回调：统一降到 16k 单声道，一份数据同时给识别器、写文件、算电平
     private func handleBuffer(_ buffer: AVAudioPCMBuffer) {
-        guard let conv = converter, let outFmt = outFormat else { return }
+        let f = to16k(buffer)
+        guard !f.isEmpty else { return }
+        tapCount += 1
 
-        // 1) 喂识别器（原始 buffer，任何格式都接受）
-        recRequest?.append(buffer)
-
-        // 2) 转 16k mono float
-        let ratio = TurnEngine.rate / buffer.format.sampleRate
-        let cap = AVAudioFrameCount((Double(buffer.frameLength) * ratio).rounded(.up)) + 32
-        guard let out = AVAudioPCMBuffer(pcmFormat: outFmt, frameCapacity: cap) else { return }
-        var err: NSError?
-        var consumed = false
-        let status = conv.convert(to: out, error: &err, withInputFrom: { _, outStatus in
-            if consumed { outStatus.pointee = .noDataNow; return nil }
-            consumed = true
-            outStatus.pointee = .haveData
-            return buffer
-        })
-        if status == .error || err != nil || out.frameLength == 0 { return }
-
-        let n = Int(out.frameLength)
-        guard let f = f32(out) else { return }
+        let n = f.count
         var samples = [Int16](repeating: 0, count: n)
         var sum = 0.0
         for i in 0..<n {
@@ -563,9 +613,22 @@ final class TurnEngine {
         }
         pcmLock.lock(); pcmData.append(contentsOf: samples); pcmLock.unlock()
 
+        // 识别器拿到的是「和写文件完全同一批」16k 样本。
+        // 之前是把原始 buffer 直接 append、靠识别器内部再转格式，
+        // 一旦那一步不接受就整段静音 → 设备端识别器直接回 No speech detected。
+        if let req = recRequest, let b16 = pcm16Buffer(samples) {
+            req.append(b16)
+        }
+
         let rms = (sum / Double(max(1, n))).squareRoot()
         let now = Date().timeIntervalSince1970
-        if rms > 0.012 {
+        // 底噪自适应（照搬 Android）：固定阈值在小声说话时永远判不出「在说话」，
+        // 表现为电平条不动、静音检测不触发；按本机底噪浮动后，安静与嘈杂环境都能用。
+        if noiseFloor < 0 { noiseFloor = rms }
+        else if rms < noiseFloor { noiseFloor = noiseFloor * 0.7 + rms * 0.3 }
+        else { noiseFloor = noiseFloor * 0.999 + rms * 0.001 }
+        let voiceThr = max(0.0035, noiseFloor * 2.5)
+        if rms > voiceThr {
             lastLoudAt = now
             if firstLoudAt == 0 { firstLoudAt = now }
             voicedMs += Double(n) * 1000.0 / TurnEngine.rate
@@ -574,22 +637,78 @@ final class TurnEngine {
         js("Host.onLevel&&Host.onLevel(\(String(format: "%.3f", lv)))")
 
         let dur = (now - t0) * 1000
-        let limit: Double = autoStop ? 20000 : 300000
+        let limit: Double = autoStop ? 20000 : 30000
         if dur > limit {
             DispatchQueue.main.async { self.stop() }
             return
         }
-        if autoStop && firstLoudAt > 0 && (now - lastLoudAt) > 1.2 && voicedMs > 450 {
+        // 自动模式（只用于 OPI 对话）：静音 3.5s 才收，1.2s 会把思考中的停顿腰斩。
+        if autoStop && firstLoudAt > 0 && (now - lastLoudAt) > 3.5 && voicedMs > 600 {
+            DispatchQueue.main.async { self.stop() }
+            return
+        }
+        // 手动模式（练习 / 考试）：主控权交给用户再点一次，但仍留一道保险，
+        // 人声结束 8 秒后自动收掉，免得忘点停止一路录到 30 秒上限。
+        if !autoStop && firstLoudAt > 0 && (now - lastLoudAt) > 8.0 {
             DispatchQueue.main.async { self.stop() }
         }
     }
 
-    private func f32(_ buf: AVAudioPCMBuffer) -> [Float]? {
-        guard let ch = buf.floatChannelData else { return nil }
-        let n = Int(buf.frameLength)
-        var out = [Float](repeating: 0, count: n)
-        for i in 0..<n { out[i] = ch[0][i] }
-        return out
+    /// 任意采集格式 → 16k 单声道 Float。
+    /// 主路径手写线性插值：AVAudioEngine 采集默认就是 Float32，这条路上
+    /// 完全不依赖 AVAudioConverter（它返回 nil 时以前会让整条链路静默失败）。
+    private func to16k(_ buffer: AVAudioPCMBuffer) -> [Float] {
+        let n = Int(buffer.frameLength)
+        let sr = buffer.format.sampleRate
+        guard n > 0, sr > 0 else { return [] }
+
+        if let ch = buffer.floatChannelData {
+            let src = ch[0]
+            if abs(sr - TurnEngine.rate) < 1 { return (0..<n).map { src[$0] } }
+            let ratio = sr / TurnEngine.rate
+            let outN = Int(Double(n) / ratio)
+            guard outN > 0 else { return [] }
+            var out = [Float](repeating: 0, count: outN)
+            for i in 0..<outN {
+                let pos = Double(i) * ratio
+                let i0 = Int(pos)
+                let frac = Float(pos - Double(i0))
+                let s0 = src[min(i0, n - 1)]
+                let s1 = src[min(i0 + 1, n - 1)]
+                out[i] = s0 + (s1 - s0) * frac
+            }
+            return out
+        }
+
+        // 兜底：少数外接设备给的是 Int16，交给 AVAudioConverter
+        guard let conv = converter, let outFmt = outFormat else { return [] }
+        let cap = AVAudioFrameCount((Double(n) * TurnEngine.rate / sr).rounded(.up)) + 64
+        guard let out = AVAudioPCMBuffer(pcmFormat: outFmt, frameCapacity: cap) else { return [] }
+        var err: NSError?
+        var consumed = false
+        let st = conv.convert(to: out, error: &err) { _, s in
+            if consumed { s.pointee = .noDataNow; return nil }
+            consumed = true
+            s.pointee = .haveData
+            return buffer
+        }
+        if st == .error || err != nil || out.frameLength == 0 { return [] }
+        guard let ch = out.floatChannelData else { return [] }
+        return (0..<Int(out.frameLength)).map { ch[0][$0] }
+    }
+
+    /// Int16 PCM → 识别器可接受的 16k 单声道 buffer
+    private func pcm16Buffer(_ pcm: [Int16]) -> AVAudioPCMBuffer? {
+        guard let fmt = AVAudioFormat(commonFormat: .pcmFormatInt16,
+                                      sampleRate: TurnEngine.rate,
+                                      channels: 1, interleaved: true),
+              let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(pcm.count)),
+              let dst = buf.int16ChannelData?[0] else { return nil }
+        buf.frameLength = AVAudioFrameCount(pcm.count)
+        pcm.withUnsafeBufferPointer { src in
+            if let base = src.baseAddress { dst.update(from: base, count: pcm.count) }
+        }
+        return buf
     }
 
     // MARK: 系统识别（SFSpeechRecognizer）
@@ -637,11 +756,22 @@ final class TurnEngine {
         }
     }
 
-    private func stopAsr() {
+    private func stopAsr(immediate: Bool = false) {
+        if immediate {
+            // 切页 / 中断：结果已经没人要了，直接掐掉
+            recRequest = nil
+            recTask?.cancel()
+            recTask = nil
+            return
+        }
         recRequest?.endAudio()
         recRequest = nil
-        recTask?.cancel()   // cancel 也会触发一次 final/error 回调，由 seq/asrGot 过滤
+        // 关键：endAudio 之后**不能**马上 cancel。
+        // 识别器还要把残余音频跑完才会回调 final；之前是 endAudio + cancel 连着来，
+        // final 结果被自己扔掉，前端只能干等到 4.5s 超时提示「识别超时」。
+        let task = recTask
         recTask = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) { task?.cancel() }
     }
 
     private func emitAsr(ok: Bool, text: String, msg: String) {
@@ -701,7 +831,7 @@ final class TurnEngine {
 
     /// 只保留指定会话 id 的录音，其余 {prefix}* 的删掉
     func prune(_ prefix: String, keep keepIds: String, idParts: Int) {
-        let keep = Set(keepIds.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        let keep = Set(keepIds.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty })
         let fm = FileManager.default
         guard let files = try? fm.contentsOfDirectory(at: recDir(),

@@ -69,6 +69,10 @@ bash ios/build_ios.sh          # → ios/dist/ICAO900-OPI-ios-<版本>.ipa
   先走设备端识别（`requiresOnDeviceRecognition`，不联网、不用开 Siri），失败自动换系统在线再试一次；
   仍失败时，若开启了「云端语音转写」则用它兜底，否则交卷后人工判分
 - iOS 26 / iPadOS 26 及以上使用新版设备端识别模型，旧系统用系统听写引擎
+- **录音一律手动停止**：说完自己再点一次麦克风（和 Android 一致）。原生侧留 30 秒上限 +
+  「检测到人声后静音 8 秒」兜底，不会把思考中的停顿当说完
+- **iPad 全尺寸适配**：`Info.plist` 的 `UIDeviceFamily` 已含 iPad，`@media` 在 720 / 1100 / 1300pt
+  三档逐级放宽（章节 3~4 列、内容限宽居中）；iPadOS 26 窗口化后可任意拖拽尺寸
 - 其余功能（900 句、OPI 卡片、考官双嗓音 TTS、模拟对话六维评分 + ICAO 等级）与 Android 版一致
 
 ## 云端大模型功能（默认全部关闭）

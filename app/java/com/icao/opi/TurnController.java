@@ -425,11 +425,16 @@ public class TurnController {
                         final float lv = (float) Math.max(0, Math.min(1, (lvDb + 58) / 44));
                         ui.post(() -> js("Host.onLevel&&Host.onLevel(" + lv + ")"));
                         final long dur = now - t0;
-                        /* 手动模式只有 5 分钟安全上限，不按静音自动收；
-                           autoStop 模式沿用 20s 上限 + 静音 1.2s 自动停 */
-                        long limit = autoStop ? maxMs : 300000L;
+                        /* 默认（练习/考试）是手动模式：说完自己再点一次，中间思考停顿不会被腰斩，
+                           只留 30s 安全上限 + 「说完 8 秒没人声」的兜底，免得忘点一路录下去。
+                           autoStop 只给模拟对话用：20s 上限 + 静音 3.5s 断句。 */
+                        long limit = autoStop ? maxMs : 30000L;
                         if (dur > limit) { ui.post(this::doStop); break; }
-                        if (autoStop && firstLoudAt > 0 && now - lastLoudAt > 1200 && voicedMs > 450) {
+                        if (autoStop && firstLoudAt > 0 && now - lastLoudAt > 3500 && voicedMs > 600) {
+                            ui.post(this::doStop);
+                            break;
+                        }
+                        if (!autoStop && firstLoudAt > 0 && now - lastLoudAt > 8000) {
                             ui.post(this::doStop);
                             break;
                         }
