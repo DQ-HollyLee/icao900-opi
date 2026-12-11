@@ -185,6 +185,17 @@
   function lvName(lv) { return lv <= 3 ? 'LEVEL 3' : (lv >= 5 ? 'LEVEL 5' : 'LEVEL 4'); }
   function lvKey(lv) { return 'l' + (lv <= 3 ? 3 : (lv >= 5 ? 5 : 4)); }
 
+  /* 一句可能在官方手册里同时标了 3 级和 4 级（如「3-4 级」），lvs 保存完整区间。
+     显示成 LEVEL 3-4；判分、分组仍按主级别 lv（= lvs 最小值）走。 */
+  function lvsOf(it) {
+    return (it && it.lvs && it.lvs.length) ? it.lvs : [it ? it.lv : 3];
+  }
+  function lvText(it) {
+    var a = lvsOf(it);
+    return a.length > 1 ? ('LEVEL ' + a[0] + '-' + a[a.length - 1]) : ('LEVEL ' + a[0]);
+  }
+  function isMultiLv(it) { return lvsOf(it).length > 1; }
+
   function opiAu(au) {
     /* 男声考官：把 opi/ 下的音频切换到 opi_m/ 下（同一文件名） */
     if (au && typeof au === 'string' && au.indexOf('opi/') === 0 && S.settings.opiVoice === 'm') {
@@ -276,9 +287,12 @@
       html += '</div>';
     } else {
       html += '<div class="sec-title"><h2>按等级练习</h2><span>不含专家级</span></div>';
+      var multi3 = l3.filter(isMultiLv).length, multi4 = l4.filter(isMultiLv).length;
       var lvInfo = [
-        { lv: 3, list: l3, name: 'LEVEL 3 · 标准通话', desc: '程式化短句 · 必须一个词都不错', tag: 'lv3' },
-        { lv: 4, list: l4, name: 'LEVEL 4 · 描述表达', desc: '较长句子 · 90% 正确得满分', tag: 'lv4' }
+        { lv: 3, list: l3, name: 'LEVEL 3 · 标准通话',
+          desc: '程式化短句 · 必须一个词都不错' + (multi3 ? ' · 含 ' + multi3 + ' 句 3-4 级长句' : ''), tag: 'lv3' },
+        { lv: 4, list: l4, name: 'LEVEL 4 · 描述表达',
+          desc: '较长句子 · 90% 正确得满分' + (multi4 ? ' · 含 ' + multi4 + ' 句 4-5 级句' : ''), tag: 'lv4' }
       ];
       lvInfo.forEach(function (o) {
         var key = 'lv:' + o.lv;
@@ -296,6 +310,8 @@
       html += '<div class="lv-note">另有 <b>' + l5.length + '</b> 句 LEVEL 5（手册定级 5 级及以上），' +
         '只作扩展练习，不进入考试与 3/4 级题库。' +
         '<button class="link" data-level="5">单独查看 ›</button>' +
+        '<br>角标写成 <b>LEVEL 3-4</b> 的句子，官方手册把它同时标为 3 级和 4 级；练习时按较低级别归组，' +
+        '考试里按「较长 3 级句」安排在第 5~12 题。' +
         '<br>分级依据：中国民用航空飞行学院外国语学院《PEPEC 900 句（整理版）》五册（飞行阶段 / ' +
         '空中安全 / 天气 / 系统故障 / 新技术）。</div>';
     }
@@ -444,8 +460,10 @@
       '<div class="p-bar">' +
       '<button class="back" id="btnBack"><svg viewBox="0 0 24 24"><path d="M15.4 3.4 7.8 11a1.4 1.4 0 0 0 0 2l7.6 7.6 1.4-1.4L9.6 12l7.2-7.2z"/></svg></button>' +
       '<div class="mid"><div class="t">' + esc(S.deck.title) + '</div>' +
-      '<div class="s">' + (i + 1) + ' / ' + n + ' · No.' + it.n +
-      ' · <span class="lv-tag ' + lvKey(it.lv) + '">' + lvName(it.lv) + '</span></div></div>' +
+      '<div class="s">' + (i + 1) + ' / ' + n + ' · No.' + it.n + '</div></div>' +
+      '<span class="lv-chip ' + lvKey(it.lv) + '"' +
+      (isMultiLv(it) ? ' title="官方手册同时标注 ' + lvText(it) + ' 的两级"' : '') + '>' +
+      lvText(it) + '</span>' +
       '<button class="toc-btn" id="btnToc" aria-label="目录">' +
       '<svg viewBox="0 0 24 24"><path d="M4 6h2v2H4zm4 0h12v2H8zM4 11h2v2H4zm4 0h12v2H8zM4 16h2v2H4zm4 0h12v2H8z"/></svg>目录</button></div>';
 
@@ -908,6 +926,7 @@
     var rule = it.lv <= 3
       ? 'LEVEL 3 · 一个词都不能错（含冠词介词）'
       : 'LEVEL 4 · ≥90% 得 1 分，≥60% 得 0.5 分';
+    if (isMultiLv(it)) rule += ' · 本题手册标注 ' + lvText(it);
 
     var diff = '';
     if (res.detail) {
@@ -1245,11 +1264,14 @@
     var html = '<div class="page-head"><div><h1>组卷考试</h1>' +
       '<div class="sub">按 PEPEC 组题规则随机抽题</div></div></div>' +
       '<div class="exam-hero"><h3>模拟考试</h3>' +
-      '<p>2 组三级题组（每组 4 句，共 8 句）+ 1 组四级题组（4 句），共 3 组。</p>' +
+      '<p>共 12 题，按 PEPEC 实际组卷顺序分三段：第 1~4 题<b>较短 3 级句</b>、' +
+      '第 5~8 题<b>较长 3 级句</b>、第 9~12 题<b>以 4 级句为主</b>（少数试卷会混入 1~2 句较长 3 级句）。</p>' +
       '<ul class="exam-rules">' +
       '<li>题库只取<b>有真人录音</b>的 3/4 级句子（5 级不参与；合成音句子不在题库内）</li>' +
+      '<li>标 <b>LEVEL 3-4</b> 的句子在手册里同时属 3 级和 4 级，按较长 3 级句安排在第 5~12 题</li>' +
       '<li>三级句：一个词都不能错，全对得 1 分，否则 0 分</li>' +
       '<li>四级句：≥90% 得 1 分，60%~90% 得 0.5 分，&lt;60% 得 0 分</li>' +
+      '<li>每题按<b>它自己的等级</b>判分：第 9~12 题若抽到 3 级句，仍按「一个词都不能错」</li>' +
       '<li>每组满分 4 分，<b>任意一组低于 3 分即判为不通过</b></li>' +
       '<li>每题只能听一遍，每组仅有 1 次重听机会</li>' +
       '<li>录音全部保存，交卷后可听原声、我的录音并人工改判</li></ul>' +
@@ -1303,26 +1325,53 @@
     /* 只从有真人录音的句子里抽：这批是可直接用于考试的 3/4 级题库。
      * 合成音句子（含部分 3/4 级）仍可练习，但考试需要发音基准，故不参与。 */
     var real = S.items.filter(function (x) { return !x.tts; });
-    var l3 = real.filter(function (x) { return x.lv === 3; });
-    var l4 = real.filter(function (x) { return x.lv === 4; });
+    function only3(it) { return lvsOf(it).length === 1 && it.lv === 3; }   // 纯 3 级
+    function isShort(it) { return wordCount(it) <= 7; }
 
-    /* 第一组：短的三级句（一般不超过 7 个词），等概率抽 */
-    var shortPool = l3.filter(function (x) { return wordCount(x) <= 7; });
-    if (shortPool.length < 4) shortPool = l3.slice();
+    /* 第 1~4 题：较短的三级句（≤7 词），等概率 */
+    var shortPool = real.filter(function (x) { return only3(x) && isShort(x); });
+    if (shortPool.length < 4) shortPool = real.filter(function (x) { return x.lv === 3; });
     var g1 = pickWeighted(shortPool, 4, function () { return 1; });
 
-    /* 第二组：全部三级句都可能出现，但越长（越难）概率越高
-     * 权重 = (词数-5)^2 + 1 → 4~5 词:1，6 词:2，7 词:5，8 词:10，9+ 词:17 */
+    /* 第 5~8 题：较长的三级句。越长概率越高；
+     * 3-4 级的区间句也算「较长 3 级句」，但出现在这一段的机会调低（×0.35）。 */
     var usedG1 = {};
     g1.forEach(function (x) { usedG1[x.n] = 1; });
-    var longPool = l3.filter(function (x) { return !usedG1[x.n]; });
+    var longPool = real.filter(function (x) {
+      return x.lv === 3 && !isShort(x) && !usedG1[x.n];
+    });
+    if (longPool.length < 4) {
+      longPool = real.filter(function (x) { return x.lv === 3 && !usedG1[x.n]; });
+    }
     var g2 = pickWeighted(longPool, 4, function (x) {
       var w = wordCount(x);
-      return Math.pow(Math.max(0, w - 5), 2) + 1;
+      var base = Math.pow(Math.max(0, w - 5), 2) + 1;
+      return isMultiLv(x) ? base * 0.35 : base;
     });
 
-    /* 第三组：四级句，等概率 */
-    var g3 = pickWeighted(l4, 4, function () { return 1; });
+    /* 第 9~12 题：以纯 4 级句为主；少数试卷会混进 1~2 句「较长 3 级句」
+     * （含手册标 3-4 的区间句），这正是考生感觉前后难度不一致的来源，
+     * 按 PEPEC 实际组卷保留这个特性。 */
+    var usedG2 = {};
+    g1.concat(g2).forEach(function (x) { usedG2[x.n] = 1; });
+    function only4(it) {
+      var a = lvsOf(it);
+      return a.indexOf(4) >= 0 && a.indexOf(3) < 0;   // 4、4-5；不含 3-4
+    }
+    var fourPool = real.filter(function (x) {
+      return only4(x) && !usedG2[x.n];
+    });
+    /* 可混入的「较长 3 级句」：纯 3 级长句 + 3-4 区间句（区间句本身较短也算长句） */
+    var mixPool = real.filter(function (x) {
+      return x.lv === 3 && (isMultiLv(x) || !isShort(x)) && !usedG2[x.n];
+    });
+    var r = Math.random();
+    var mix = r < 0.65 ? 0 : (r < 0.90 ? 1 : 2);
+    if (mix > mixPool.length) mix = mixPool.length;
+    if (fourPool.length + mix < 4) mix = Math.max(0, 4 - fourPool.length);
+    var g3mix = pickWeighted(mixPool, mix, function () { return 1; });
+    var g3main = pickWeighted(fourPool, 4 - mix, function () { return 1; });
+    var g3 = shuffle(g3main.concat(g3mix));
 
     /* 题库异常时别硬开考：组不满 4 题会让"每组 3 分达标"变得不公平 */
     if (g1.length < 4 || g2.length < 4 || g3.length < 4) {
@@ -1354,7 +1403,7 @@
       '<button class="back" id="btnExamExit"><svg viewBox="0 0 24 24"><path d="M15.4 3.4 7.8 11a1.4 1.4 0 0 0 0 2l7.6 7.6 1.4-1.4L9.6 12l7.2-7.2z"/></svg></button>' +
       '<div class="mid"><div class="t">' + g.name + '</div>' +
       '<div class="s">第 ' + (ex.qi + 1) + ' / ' + g.nums.length + ' 题 · 组 ' + (ex.gi + 1) + '/3</div></div>' +
-      '<div class="badge-lv l' + (g.lv <= 3 ? 3 : 4) + '">' + lvName(g.lv) + '</div></div>';
+      '<div class="badge-lv ' + lvKey(it.lv) + '">' + lvText(it) + '</div></div>';
 
     html += '<div class="exam-progress">';
     ex.groups.forEach(function (gg, i) {
@@ -1532,7 +1581,7 @@
           : (a.score === 1 ? 'var(--green)' : (a.score === 0.5 ? 'var(--gold)' : 'var(--red)'));
         html += '<div class="ans-card" data-gi="' + gi + '" data-qi="' + qi + '">' +
           '<div class="ah"><span class="ano">' + (qi + 1) + '</span>' +
-          '<span class="atag ' + lvKey(g.lv) + '">' + lvName(g.lv) + '</span>' +
+          '<span class="atag ' + lvKey(it.lv) + '">' + lvText(it) + '</span>' +
           '<span class="asc" style="color:' + color + '">' + sc + (hasScore ? ' 分' : '') + '</span></div>' +
           '<div class="aen">' + esc(it.en) + '</div>' +
           (it.cn ? '<div class="acn">' + esc(it.cn) + '</div>' : '') +

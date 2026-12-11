@@ -39,6 +39,18 @@ def to_app_level(lo, hi):
     return 4
 
 
+def app_levels(lo, hi):
+    """官方区间 → App 级别集合（保留区间，不再只取一个下限）。
+
+    2 级并入 L3、6 级并入 L5（App 只有 3/4/5 三档），区间展开去重：
+      2-3 → [3]   3-4 → [3,4]   4-5 → [4,5]   5-6 → [5]   3-5 → [3,4,5]
+    """
+    s = set()
+    for v in range(lo, hi + 1):
+        s.add(3 if v <= 3 else (5 if v >= 5 else 4))
+    return sorted(s)
+
+
 def build(entries_path, base_path=None):
     E = json.load(open(entries_path, encoding='utf-8'))['entries']
     D = json.load(open(base_path or DATA, encoding='utf-8'))['items']
@@ -110,9 +122,11 @@ def build(entries_path, base_path=None):
     for r in rows:
         if r['kind'] in ('official', 'text'):
             r['want'] = to_app_level(r['lvlo'], r['lvhi'])
+            r['lvs'] = app_levels(r['lvlo'], r['lvhi'])
         else:
             # unmarked / inferred：手册无级别或未收录，推断依据弱，**不动原值**
             r['want'] = r['it']['lv']
+            r['lvs'] = [r['it']['lv']]
 
     return rows
 
@@ -166,15 +180,19 @@ def main(argv):
 
     if '--write' in argv:
         n_changed = 0
+        n_multi = 0
         for r in rows:
             if r['kind'] in ('official', 'text') and r['it']['lv'] != r['want']:
                 r['it']['lv'] = r['want']
                 n_changed += 1
+            r['it']['lvs'] = r['lvs']
+            if len(r['lvs']) > 1:
+                n_multi += 1
         data = json.load(open(DATA, encoding='utf-8'))
         data['items'] = [r['it'] for r in rows]
         json.dump(data, open(DATA, 'w', encoding='utf-8', newline='\n'),
                   ensure_ascii=False, separators=(',', ':'))
-        print('已写入 %s，改动 %d 句' % (DATA, n_changed))
+        print('已写入 %s，改动 %d 句，多级标记 %d 句' % (DATA, n_changed, n_multi))
 
 
 if __name__ == '__main__':

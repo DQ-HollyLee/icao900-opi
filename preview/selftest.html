@@ -68,6 +68,11 @@ async function run() {
   ok('分级与录音来源解耦（L4 里既有真人也有合成）',
      l4s.some(function (x) { return !x.tts; }) && l4s.some(function (x) { return x.tts; }));
   ok('每句编号连续无缺', data.items.every(function (x, i) { return x.n === i + 1; }));
+  var multi = data.items.filter(function (x) { return x.lvs && x.lvs.length > 1; });
+  ok('多级句 172 句（手册标 3-4 / 4-5 等区间）', multi.length === 172, multi.length);
+  ok('每句 lvs 都含主级别 lv', data.items.every(function (x) { return x.lvs && x.lvs.indexOf(x.lv) >= 0; }));
+  ok('主级别 lv = lvs 最小值（分组用下限）',
+     data.items.every(function (x) { return x.lv === Math.min.apply(null, x.lvs); }));
 
   // 2) 评分规则
   var l3 = data.items.filter(function (x) { return x.lv === 3; })[0];
@@ -233,8 +238,21 @@ async function run() {
      g1nums.join('|') + ' vs ' + g2nums.join('|'));
   function itemOf(n) { return data.items.filter(function (x) { return x.n === n; })[0]; }
   ok('第二组都是三级句', g2nums.every(function (n) { return itemOf(n).lv === 3; }));
+  ok('第二组都是较长三级句(>7词)', g2nums.every(function (n) { return wc(n) > 7; }),
+     g2nums.map(wc).join(','));
   var g3nums = heads[2].getAttribute('data-nums').split(',').map(Number);
+  var g3four = g3nums.filter(function (n) {
+    var it = itemOf(n); return it.lvs.indexOf(4) >= 0 && it.lvs.indexOf(3) < 0;
+  });
+  var g3three = g3nums.filter(function (n) { return itemOf(n).lv === 3; });
+  ok('第三组以纯 4 级句为主（≥2 句）', g3four.length >= 2, g3four.length);
+  ok('第三组混入的较长 3 级句最多 2 句', g3three.length <= 2, g3three.length);
+  ok('第三组混入的 3 级句都是长句(>7词或 3-4 区间句)',
+     g3three.every(function (n) { var it = itemOf(n); return it.lvs.length > 1 || it.wl > 7; }),
+     g3three.map(function (n) { return itemOf(n).wl; }).join(','));
   var examNums = g1nums.concat(g2nums, g3nums);
+  ok('三组共 12 题且不重复',
+     examNums.length === 12 && examNums.filter(function (n, i) { return examNums.indexOf(n) === i; }).length === 12);
   ok('考试只抽真人录音', examNums.every(function (n) { return !itemOf(n).tts; }));
   ok('考试不含专家级 5 级', examNums.every(function (n) { return itemOf(n).lv <= 4; }));
   ok('题组进度显示', d.querySelector('.q-head .l').textContent.indexOf('第 1 题') >= 0);

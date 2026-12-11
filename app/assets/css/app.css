@@ -143,6 +143,11 @@ button{font-family:inherit;border:0;background:none;color:inherit;padding:0;curs
 .p-bar .mid .t{font-size:13px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .p-bar .mid .s{font-size:11px;color:var(--ink3);margin-top:2px}
 .badge-lv{font-size:10px;font-weight:800;padding:4px 8px;border-radius:8px;letter-spacing:.5px}
+.lv-chip{font-size:10px;font-weight:800;letter-spacing:.4px;padding:5px 8px;border-radius:8px;white-space:nowrap;flex:0 0 auto;margin-right:8px}
+.lv-chip.l3{background:var(--blue-soft);color:var(--blue)}
+.lv-chip.l4{background:rgba(240,180,41,.16);color:#c98a00}
+.lv-chip.l5{background:rgba(127,140,160,.14);color:var(--ink3)}
+html[data-theme="dark"] .lv-chip.l4{color:#f0b429}
 .badge-lv.l3{background:var(--blue-soft);color:var(--blue)}
 .badge-lv.l4{background:rgba(240,180,41,.16);color:#c98a00}
 html[data-theme="dark"] .badge-lv.l4{color:#f0b429}
@@ -403,7 +408,8 @@ html[data-theme="dark"] .tabbar{background:rgba(8,9,11,.9)}
 .lv-note .link{color:var(--blue);font-weight:700;font-size:11px;padding:0 2px}
 
 /* 卡片头部等级小标签 */
-.lv-tag{font-weight:800;letter-spacing:.4px}
+.lv-tag{font-weight:800;letter-spacing:.4px;white-space:nowrap}
+.badge-lv,.ans-card .atag{white-space:nowrap}
 .lv-tag.l3{color:var(--blue)}
 .lv-tag.l4{color:#c98a00}
 .lv-tag.l5{color:var(--ink3)}
