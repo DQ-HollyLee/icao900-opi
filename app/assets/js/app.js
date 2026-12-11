@@ -1110,13 +1110,22 @@
       return;
     }   // 识别自检
     if (S.ctx === 'opichat' && S.ochat) { chatTranscribe(); return; }   // 模拟对话：转写后交给考官评分
-    /* 考试：**云端大模型优先**。没开启 / 没配好 / 请求失败，才降级到系统识别
-       （系统识别在录音时已经并行跑出结果，不需要重新录）。本地模型只在没开云端时才用。 */
+    /* 两端是两条不同的路，不能写成同一套优先级：
+       · iOS  ：**在线模型优先**（苹果识别对非母语口音精度不够），
+                未开启 / Key 或地址错 / 断网 / 超时才降级到苹果系统识别（录音时已并行跑出）。
+       · Android：**本机 Qwen3-ASR 优先**（离线、免费、够用），
+                模型未下载或硬件跑不动时，才用在线模型；本地模型失败不再往下降级。 */
     if (S.ctx === 'exam') {
-      if (aiReady()) { requestAi(); return; }
+      if (IS_IOS) {
+        if (aiReady()) { requestAi(); return; }
+        if (S.turn.asr) { finalizeTurn(); return; }
+        setTimeout(fallbackCheck, 6000);
+        return;
+      }
       if (localReady()) { requestLocal(); return; }
-      if (S.turn.asr) { finalizeTurn(); return; }     // 系统识别已出结果
-      setTimeout(fallbackCheck, 6000);                // 等系统识别，最多 6 秒
+      if (aiReady()) { requestAi(); return; }
+      if (S.turn.asr) { finalizeTurn(); return; }
+      setTimeout(fallbackCheck, 4700);
       return;
     }
     if (S.turn.asr) { finalizeTurn(); return; }
@@ -1125,9 +1134,9 @@
   N.onAsr = function (o) {
     if (S.asrProbe) { probeDone(o); return; }   // 设置页"测试识别"
     if (!S.turn) S.turn = {};
-    /* 系统识别结果先存成「兜底」，不立刻结算：
-       云端转写优先，等它失败时才把这份结果拿出来用。 */
-    S.turn.sysAsr = o;
+    /* 系统识别结果在 iOS 上先存成「兜底」，不立刻结算：在线优先，等它失败时才拿出来用。
+       Android 的在线模式根本不启动系统识别，所以这里只有 iOS 会走 aiPending 分支。 */
+    if (IS_IOS) S.turn.sysAsr = o;
     if (S.turn.aiPending) return;
     S.turn.asr = o;
     if (!o.ok) S.lastAsrMsg = o.msg || '识别失败';
@@ -1180,9 +1189,9 @@
         alts: [o.text], conf: -1, ai: true, msg: ''
       };
     } else {
-      /* 云端没返回可用文本（Key/地址/网络/模型名错）→ 降级到本机识别 */
+      /* 没返回可用文本（Key/地址/网络/模型名错）：iOS 降级苹果识别，Android 直接出结果 */
       S.lastAsrMsg = o.msg || 'AI 识别失败';
-      aiFallback(S.turn, o.msg || '云端转写失败');
+      aiFail(S.turn, o.msg || '云端转写失败');
       return;
     }
     if (S.turn.rec) finalizeTurn();
@@ -1370,27 +1379,42 @@
     var t = S.turn;
     if (!t || !t.rec || !t.rec.url) return;
     t.aiPending = true;
-    /* 不要清 t.asr：系统识别可能已经有结果，云端失败时要靠它降级 */
+    /* iOS 上不清 t.asr：系统识别可能已有结果，在线失败时靠它降级；Android 无所谓 */
     t.aiName = String(t.rec.url).split('/').pop();   // 结果回来时用它核对是不是这道题
     var bt = $('#recTitle'), bd = $('#recDesc');
     if (bt) bt.textContent = 'AI 识别中…';
-    if (bd) bd.textContent = '上传录音转写（' + S.settings.aiModel + '），失败会自动改用本机识别';
+    if (bd) bd.textContent = '上传录音转写（' + S.settings.aiModel + '）'
+      + (IS_IOS ? '，失败会自动改用本机识别' : '，稍等');
     try {
       B.aiTranscribe(t.rec.url);
     } catch (e) {
       t.aiPending = false;
-      aiFallback(t, 'AI 识别调用失败');
+      aiFail(t, 'AI 识别调用失败');
       return;
     }
+    var waitMs = IS_IOS ? 20000 : 60000;
     setTimeout(function () {
       if (S.turn === t && t.aiPending) {
         t.aiPending = false;
-        aiFallback(t, 'AI 识别超时（20 秒）');
+        aiFail(t, 'AI 识别超时（' + Math.round(waitMs / 1000) + ' 秒）');
       }
-    }, 20000);
+    }, waitMs);
   }
 
-  /* 云端转写失败（Key 错、地址错、断网、超时……）→ 降级到本机系统识别。
+  /* 在线转写失败时的收尾。两端策略不同：
+     · iOS：降级到苹果系统识别（录音时已并行跑出结果，不用重录）
+     · Android：在线只是「本地模型不可用时的替代」，没有更低一级，直接出结果 */
+  function aiFail(t, why) {
+    if (!t) return;
+    if (!IS_IOS) {
+      t.asr = { ok: false, msg: why };
+      if (t.rec) finalizeTurn();
+      return;
+    }
+    aiFallback(t, why);
+  }
+
+  /* iOS 专用：云端转写失败（Key 错、地址错、断网、超时……）→ 用苹果系统识别兜底。
      系统识别结果可能还在收尾，给它最多 3 秒。 */
   function aiFallback(t, why) {
     if (!t) return;
@@ -2139,12 +2163,13 @@
       '</div>';
 
     html += '<div class="set-group">' +
-      '<div class="set-row"><div class="g"><div class="t">云端语音转写（优先）</div>' +
+      '<div class="set-row"><div class="g"><div class="t">' +
+      (IS_IOS ? '云端语音转写（优先）' : '云端语音转写（本机模型不可用时才用）') + '</div>' +
       '<div class="d">' + (IS_IOS
-        ? '识别时<b>优先</b>用这里配置的 OpenAI 兼容接口（Whisper 等，精度更高）；'
+        ? '识别时<b>优先</b>用这里配置的 OpenAI 兼容接口（Whisper 等，对非母语口音更准）；'
           + '未开启、或请求失败（Key/地址/网络/超时）时<b>自动降级为苹果系统识别</b>。'
-        : '识别时<b>优先</b>用这里配置的 OpenAI 兼容接口（Whisper 等，精度更高）；'
-          + '未开启、或请求失败（Key/地址/网络/超时）时<b>自动降级为本机 Qwen3-ASR / 系统识别</b>。') +
+        : '录音先由<b>本机 Qwen3-ASR</b> 离线转写（离线、免费）；'
+          + '模型未下载或本机跑不动时，才用这里的在线转写顶上。') +
       '<b>默认关闭</b>，打开后才会联网，并按音频时长/token 计费。Key 只保存在本机。</div></div>' +
       '<div class="switch' + (s.ai ? ' on' : '') + '" data-tog="ai"></div></div>' +
       '<div class="set-field"><label>接口地址</label>' +
@@ -2340,8 +2365,8 @@
                        : '苹果语音识别（设备端优先，不联网）' };
     }
     try {
-      if (localReady()) return { ok: true, txt: '本地 Qwen3-ASR-0.6B（离线转写）' };
-      if (aiReady()) return { ok: true, txt: 'AI 识别已启用（' + S.settings.aiModel + '）' };
+      if (localReady()) return { ok: true, txt: '本地 Qwen3-ASR-0.6B（离线转写，优先）' };
+      if (aiReady()) return { ok: true, txt: '本机模型不可用，改用在线转写（' + S.settings.aiModel + '）' };
       return B.asrAvailable()
         ? { ok: true, txt: '可用（可在上方切换在线/离线）' }
         : { ok: false, txt: '本机没有语音识别服务，建议开启上面的 AI 识别' };

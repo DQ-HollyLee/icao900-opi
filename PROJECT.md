@@ -543,3 +543,30 @@ iPad 820/1024/1366pt 与 iPadOS 26 窗口化后的任意宽度都能命中。
 - `.gitignore` 排除 `.cache/`（SDK 工具链、调试 keystore、解析中间产物）、`.build/`、`dist/`（APK 走 Release）。
 - `build.sh` 的 SDK 路径可用环境变量 `ICAO_SDK_CACHE` 覆盖，便于他人构建。
 - 仓库体积约 365MB（音频 173MB + native 库 192MB），最大单文件 86MB（libllama-common.so），未超 GitHub 100MB 硬限。
+
+## 13. 发布纪律（用户明确要求，务必遵守）
+
+### 13.1 两端识别优先级不同，不许写成同一套
+
+| 平台 | 优先级 | 降级链 |
+|---|---|---|
+| **Android** | **本机 Qwen3-ASR 优先**（离线、免费） | 模型未下载 / 硬件跑不动 → 在线模型 → 都没有才人工判分 |
+| **iOS** | **在线模型优先**（苹果识别对非母语口音精度不够） | 未开启 / Key 或地址错 / 断网 / 超时 → 苹果系统识别（录音时已并行跑出结果）→ 人工判分 |
+
+`app.js` 是两端共用，凡涉及识别顺序的地方**必须 `IS_IOS` 分叉**。
+原生侧同理：Android 的 `aiEnabled` 会关掉系统识别（不抢麦克风）；
+iOS 则必须同时启动系统识别，否则降级通道根本不存在。
+
+### 13.2 Release 与 Pre-release 分家
+
+- `v<版本>` → 安卓正式 **Release**，正文**只写安卓**，一个字都不提 iOS/iPad/ipa。
+- `ios-<版本>` → iOS 未签名 ipa，必须 `prerelease: true`（GitHub 原生功能，不进 latest 列表）。
+  正文只写 iOS；可以写一句「Android 版请看 vX」做指路。
+- 任何时候发现正文串了，立刻 PATCH 改正（改正文不影响已发布资产）。
+
+### 13.3 发布顺序
+
+1. 先跑三套前端自测（selftest / opitest / chattest）+ 构建校验（APK 内 `data.json` SHA-256、`aapt2 dump badging`）；
+2. 测试全绿后，才建安卓 Release 并上传 APK；
+3. iOS 走 tag → CI → 自动建 prerelease，再补正文；
+4. **发布过的资产不可变**：要改就发新版本号，绝不就地覆盖同一 tag 的下载文件。

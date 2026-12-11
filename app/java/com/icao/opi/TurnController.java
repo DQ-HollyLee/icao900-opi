@@ -288,11 +288,11 @@ public class TurnController {
         // 先开录音，再开识别（部分机型后启动者拿到麦克风，识别优先，保证能评分）
         // 识别启动晚于录音 60ms：留出设备初始化时间，但不至于吃掉句首第一个词
         startRecording(mySeq);
-        if (!asrEnabled) {
-            // 练习模式只录音，不做任何识别
+        if (!asrEnabled || aiEnabled) {
+            // 练习模式只录音；AI 模式在录音存盘后上传转写，不抢麦克风
+            // （Android 是本地优先：线上模型只是本地模型不可用时的替代，没有更低一级的降级通道）
             asrGot = true;
         } else {
-            // 系统识别始终启动：云端转写优先由前端决定，这份本机结果就是失败时的兜底
             ui.postDelayed(() -> { if (recording && mySeq == seq) startAsr(); }, 60);
         }
     }
