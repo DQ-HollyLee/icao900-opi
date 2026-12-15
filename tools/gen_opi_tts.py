@@ -61,6 +61,14 @@ async def main():
         if (i + 1) % 25 == 0:
             print('  %d/%d  f=%d m=%d' % (i + 1, len(items), f_ok, m_ok))
     print('DONE  f_ok=%d  m_ok=%d  / %d' % (f_ok, m_ok, len(items)))
+    # 话题切换告知语（女声沿用 Aria，男声 Guy）：两个音色各一份
+    nxt_f = os.path.join(OPI, 'next_topic.mp3')
+    if not os.path.exists(nxt_f) or os.path.getsize(nxt_f) <= 500:
+        if await gen('OK, next topic.', 'en-US-AriaNeural', nxt_f):
+            print('next_topic female ok')
+    nxt_m = os.path.join(M_DIR, 'next_topic.mp3')
+    if await gen('OK, next topic.', M_VOICE, nxt_m):
+        print('next_topic male ok')
     # 女声全部成功才提示可覆盖；男声缺失不阻塞
     if f_ok == len(items):
         print('FEMALE_OK')  # 标记：opi_f 可安全覆盖到 opi/

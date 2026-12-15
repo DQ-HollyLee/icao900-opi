@@ -38,13 +38,51 @@ async function run() {
   var b = d.querySelector('#btnStartChat');
   ok('配置齐全后开始按钮可用', b && !b.disabled);
 
+  // 题库（校验收题顺序与话题切换告知语）
+  var bank = null;
+  try { bank = await (await fetch('opi.json')).json(); } catch (e) {}
+  var topicByName = {};
+  if (bank) bank.topics.forEach(function (t) { topicByName[t.name] = t; });
+  function curTopic() { var e = d.querySelector('.chat-topic'); return e ? e.textContent.trim() : ''; }
+  function curQEl() {
+    var arr = d.querySelectorAll('.bub.examiner:not(.next-topic)');
+    return arr.length ? arr[arr.length - 1] : null;
+  }
+  var lastKey = '', lastIdx = -1, lastTopicName = '', topicOrder = [], orderBad = [], transBad = [];
+  function stepCheck() {
+    var tName = curTopic(), qEl = curQEl(), t = topicByName[tName];
+    if (!bank || !t || !qEl) return;
+    var txt = qEl.textContent, idx = -1;
+    for (var i = 0; i < t.items.length; i++) if (txt.indexOf(t.items[i].q) >= 0) { idx = i; break; }
+    var key = tName + '#' + idx;
+    if (key === lastKey) return;
+    if (tName !== lastTopicName) {
+      var trans = d.querySelectorAll('.bub.examiner.next-topic');
+      if (topicOrder.length > 0) {
+        if (trans.length !== topicOrder.length) transBad.push(tName + ' trans=' + trans.length + '/' + topicOrder.length);
+        var okTxt = false;
+        for (var z = 0; z < trans.length; z++) if (trans[z].textContent.indexOf('OK, next topic') >= 0) okTxt = true;
+        if (!okTxt) transBad.push('wording');
+      } else if (trans.length !== 0) transBad.push('first topic has transition');
+      if (idx !== 0) orderBad.push(tName + ' starts at ' + idx);
+      topicOrder.push(tName);
+      lastIdx = idx; lastTopicName = tName;
+    } else {
+      if (idx !== lastIdx + 1) orderBad.push(tName + ' jump ' + lastIdx + '->' + idx);
+      lastIdx = idx;
+    }
+    lastKey = key;
+  }
+
   b.click();
   await wait(600);
   ok('进入对话进行页', !!d.querySelector('.chat-flow'));
-  ok('展示考官问题气泡', !!d.querySelector('.bub.examiner'));
+  ok('展示考官问题气泡', !!d.querySelector('.bub.examiner:not(.next-topic)'));
   ok('有录音按钮', !!d.querySelector('#btnRec'));
+  stepCheck();
+  ok('首个话题从题库第 1 题开始', lastIdx === 0 && !!bank, 'idx=' + lastIdx + ' bank=' + !!bank);
 
-  var q1 = d.querySelector('.bub.examiner').textContent;
+  var q1 = d.querySelector('.bub.examiner:not(.next-topic)').textContent;
   ok('问题是英文疑问句', /\?/.test(q1), q1.slice(0, 40));
 
   // 答题：第一次点开始录音；不点第二次绝不能自动评分
@@ -76,11 +114,13 @@ async function run() {
      chips && chips.textContent.slice(0, 60));
   ok('进度前进到第 2 题', /2 \/ \d+/.test(d.querySelector('.p-bar .mid .s').textContent),
      d.querySelector('.p-bar .mid .s').textContent);
+  stepCheck();
 
   // 连续答完剩下的题：每题点两次麦克风
   var guard = 0;
   while (!d.querySelector('.chat-final') && guard < 24) {
     guard++;
+    stepCheck();
     var rb = d.querySelector('#btnRec');
     if (rb && !rb.disabled) {
       rb.click();                       // 开始
@@ -94,6 +134,11 @@ async function run() {
   await wait(1200);
   ok('全部答完后进入报告', !!d.querySelector('.chat-final') || !!d.querySelector('svg.radar'),
      guard + ' rounds');
+  ok('每个话题按题库顺序从第 1 题连续出题', orderBad.length === 0 && (topicOrder.length >= 2 || !bank),
+     'topics=' + topicOrder.length + ' bad=' + orderBad.slice(0, 3).join('; '));
+  ok('每次切换话题都有 OK, next topic 告知语（无需作答）', transBad.length === 0 &&
+     (topicOrder.length < 2 || d.querySelectorAll('.bub.next-topic').length >= 0),
+     'topics=' + topicOrder.length + ' bad=' + transBad.slice(0, 3).join('; '));
   ok('报告有雷达图', !!d.querySelector('svg.radar'));
   ok('报告有总评文字', /ICAO 4 级|总评/.test(d.body.innerText));
   ok('答题记录条数 ≤15', d.querySelectorAll('.ans-card').length > 0 &&

@@ -2992,7 +2992,11 @@
     return 'ICAO ' + lv + ' · ' + (CHAT_ICAO_CN[lv] || '');
   }
 
-  /* 抽 3~4 个话题、共 ≤15 问（均匀分配） */
+  /* 话题切换告知语：考官说完直接进入下一话题，不需要考生作答 */
+  var CHAT_NEXT_TOPIC = 'OK, next topic.';
+  var CHAT_NEXT_TOPIC_AU = 'opi/next_topic.mp3';
+
+  /* 抽 3~4 个话题、共 ≤15 问（均匀分配）；同一话题内严格按题库顺序从第 1 题连续出 */
   function chatPick() {
     var topics = S.opi.topics.slice();
     for (var i = topics.length - 1; i > 0; i--) {
@@ -3008,12 +3012,10 @@
     var per = Math.max(3, Math.floor(15 / picked.length));
     var qs = [];
     picked.forEach(function (t) {
-      var items = t.items.slice();
-      for (var m = items.length - 1; m > 0; m--) {
-        var jj = Math.floor(Math.random() * (m + 1));
-        var tt = items[m]; items[m] = items[jj]; items[jj] = tt;
-      }
-      items.slice(0, per).forEach(function (c) {
+      /* 题库里的问句常用 it / they / those 指代前面问过的内容，
+         乱序抽题会出现「When should flight crew check it?」这种没有上下文的题；
+         所以同一话题必须按题库原顺序、从第 1 题开始连续出。 */
+      t.items.slice(0, per).forEach(function (c) {
         qs.push({ n: c.n, q: c.q, cn: c.cn, au: c.au, topic: t.name });
       });
     });
@@ -3058,6 +3060,10 @@
     oc.qs.forEach(function (qq, k) {
       if (k > oc.i) return;
       var a = oc.answers[k];
+      /* 进入新话题：先插一句「OK, next topic.」告知语（无需作答），紧接着就是新话题的第一题 */
+      if (k > 0 && qq.topic !== oc.qs[k - 1].topic) {
+        html += chatNextTopicBubble();
+      }
       if (k === oc.i) {
         html += chatBubble('examiner', qq.q, qq.cn, qq.au, true);
       } else if (a) {
@@ -3103,18 +3109,42 @@
     var flow = $('#chatFlow');
     if (flow) flow.scrollTop = flow.scrollHeight;
     if (S.settings.autoPlay) setTimeout(function () {
-      var a = new Audio(opiAu(q.au));
-      a.playbackRate = S.settings.rate || 1;
-      a.play().catch(function () {});
+      if (S.ochat !== oc) return;
+      var started = false;
+      var playQuestion = function () {
+        if (started) return;
+        started = true;
+        var a = new Audio(opiAu(q.au));
+        S.audio = a;
+        a.playbackRate = S.settings.rate || 1;
+        a.play().catch(function () {});
+      };
+      if (oc.i > 0 && q.topic !== oc.qs[oc.i - 1].topic) {
+        /* 话题切换：先播「OK, next topic.」，播完自动接新话题第一题（无需操作/作答） */
+        var intro = new Audio(opiAu(CHAT_NEXT_TOPIC_AU));
+        S.audio = intro;
+        intro.playbackRate = S.settings.rate || 1;
+        intro.onended = playQuestion;
+        intro.onerror = playQuestion;
+        intro.play().catch(playQuestion);
+      } else {
+        playQuestion();
+      }
     }, 400);
   }
 
-  function chatBubble(role, en, cn, au, current) {
-    var h = '<div class="bub examiner">' + esc(en) +
+  function chatBubble(role, en, cn, au, current, extra) {
+    var h = '<div class="bub ' + (role || 'examiner') + (extra ? ' ' + extra : '') + '">' + esc(en) +
       (cn ? '<div class="bub-cn">' + esc(cn) + '</div>' : '') +
       (au ? '<button class="bub-play" data-playq="' + esc(opiAu(au)) + '"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></button>' : '') +
       '</div>';
     return h;
+  }
+
+  /* 话题切换告知气泡：不计入题目、不需要回答 */
+  function chatNextTopicBubble() {
+    return chatBubble('examiner', CHAT_NEXT_TOPIC, '切换到下一话题 · 无需作答',
+      CHAT_NEXT_TOPIC_AU, false, 'next-topic');
   }
 
   function chatScoreChip(scores, comment) {

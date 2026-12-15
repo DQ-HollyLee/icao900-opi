@@ -558,6 +558,9 @@ html[data-theme="dark"] .lv-tag.l4{color:#f0b429}
 .bub{max-width:88%;padding:11px 13px;border-radius:15px;font-size:13.5px;line-height:1.6;position:relative}
 .bub.examiner{align-self:flex-start;background:var(--card);box-shadow:var(--shadow-sm);
   border-bottom-left-radius:5px;font-weight:600;padding-right:38px}
+.bub.examiner.next-topic{align-self:center;background:rgba(27,110,243,.06);box-shadow:none;
+  border:1px dashed var(--line);color:var(--ink2);font-weight:600;font-size:12.5px;
+  padding:8px 34px 8px 12px;border-radius:11px}
 .bub.me{align-self:flex-end;background:linear-gradient(135deg,#1b6ef3,#4a90ff);color:#fff;
   border-bottom-right-radius:5px}
 .bub .bub-cn{font-size:11px;color:var(--ink3);font-weight:400;margin-top:5px;line-height:1.6}
@@ -657,6 +660,7 @@ html[data-theme="dark"] .toc-mask{background:rgba(0,0,0,.58)}
 html[data-theme="dark"] .seg button.on{background:#232833;color:#fff}
 html[data-theme="dark"] .toc-item.on{background:rgba(91,157,255,.16)}
 html[data-theme="dark"] .bub.examiner{background:#16191f}
+html[data-theme="dark"] .bub.examiner.next-topic{background:rgba(74,144,255,.10);color:var(--ink2)}
 html[data-theme="dark"] .chat-intro .ci-ico{background:rgba(139,92,246,.18)}
 /* 蓝底白字的小药丸：夜间把 --blue 调亮后白字对比不足，改用更深的蓝 */
 html[data-theme="dark"] .jchip.on,
