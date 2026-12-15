@@ -50,9 +50,7 @@ public class TurnController {
     private Thread recThread;
     private volatile boolean recording = false;
     private ByteArrayOutputStream pcm;
-    private long t0, voicedMs, lastLoudAt, firstLoudAt;
-    private long maxMs = 20000;
-    private boolean autoStop = true;   // 默认自动停；模拟对话由前端关掉
+    private long t0, voicedMs;
 
     private SpeechRecognizer sr;
     private boolean asrOn = false;
@@ -227,13 +225,11 @@ public class TurnController {
     }
 
     /**
-     * 是否允许"说完自动停"。模拟对话必须关掉：考生长考、停顿、重复组织语言都很常见，
-     * 静音 1.2 秒就自动收掉会把回答腰斩。关掉后只能由用户再点一次录音键（stopTurn）结束，
-     * 仅保留 5 分钟的安全上限防止忘记点而一直占用麦克风。
+     * 历史接口（保留兼容旧前端）。现在三端所有录音都只能手动停止：
+     * 不设时长上限、不做静音自动收，只能由用户再点一次录音键（stopTurn）结束。
      */
     @JavascriptInterface
     public void setAutoStop(boolean v) {
-        autoStop = v;
     }
 
     @JavascriptInterface
@@ -276,8 +272,6 @@ public class TurnController {
         final int mySeq = seq;
         t0 = System.currentTimeMillis();
         voicedMs = 0;
-        firstLoudAt = 0;
-        lastLoudAt = 0;
         noiseFloor = -1;                 // 每轮重新估底噪
         pcm = new ByteArrayOutputStream(32000 * 2 * 10);
         asrText = null;
@@ -406,18 +400,15 @@ public class TurnController {
                             if (pcm != null) pcm.write(bytes, 0, bytes.length);
                         }
                         double rms = Math.sqrt(sum / n) / 32768.0;
-                        long now = System.currentTimeMillis();
 
                         /* 底噪跟踪：下落快、上升慢。固定阈值 0.012（-38 dBFS）在低灵敏度
-                         * 手机/平板上永远判不出"在说话"，表现为电平条几乎不动、自动停止
+                         * 手机/平板上永远判不出"在说话"，表现为电平条几乎不动、音量门限
                          * 也不触发；改成按本机底噪自适应，安静环境与嘈杂环境都能用。 */
                         if (noiseFloor < 0) noiseFloor = rms;
                         else if (rms < noiseFloor) noiseFloor = noiseFloor * 0.7 + rms * 0.3;
                         else noiseFloor = noiseFloor * 0.999 + rms * 0.001;
                         double voiceThr = Math.max(0.0035, noiseFloor * 2.5);
                         if (rms > voiceThr) {
-                            lastLoudAt = now;
-                            if (firstLoudAt == 0) firstLoudAt = now;
                             voicedMs += (long) (n * 1000.0 / SR_RATE);
                         }
                         /* 电平条按 dB 映射（-58 dBFS → 0，-14 dBFS → 1）：线性映射下
@@ -425,20 +416,8 @@ public class TurnController {
                         double lvDb = 20 * Math.log10(Math.max(rms, 1e-6));
                         final float lv = (float) Math.max(0, Math.min(1, (lvDb + 58) / 44));
                         ui.post(() -> js("Host.onLevel&&Host.onLevel(" + lv + ")"));
-                        final long dur = now - t0;
-                        /* 默认（练习/考试）是手动模式：说完自己再点一次，中间思考停顿不会被腰斩，
-                           只留 30s 安全上限 + 「说完 8 秒没人声」的兜底，免得忘点一路录下去。
-                           autoStop 只给模拟对话用：20s 上限 + 静音 3.5s 断句。 */
-                        long limit = autoStop ? maxMs : 30000L;
-                        if (dur > limit) { ui.post(this::doStop); break; }
-                        if (autoStop && firstLoudAt > 0 && now - lastLoudAt > 3500 && voicedMs > 600) {
-                            ui.post(this::doStop);
-                            break;
-                        }
-                        if (!autoStop && firstLoudAt > 0 && now - lastLoudAt > 8000) {
-                            ui.post(this::doStop);
-                            break;
-                        }
+                        /* 所有录音只能由用户再点一次录音键（stopTurn）结束：
+                           不设时长上限、不做静音自动收，思考中的停顿不会被腰斩。 */
                     }
                 } catch (Throwable t) {
                     Log.w(TAG, "rec thread died", t);

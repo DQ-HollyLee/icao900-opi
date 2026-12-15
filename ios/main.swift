@@ -193,7 +193,7 @@ final class ViewController: UIViewController, WKScriptMessageHandler, WKNavigati
         case "setAi":           turn.setAi(bool(0), str(1), str(2), str(3))
         case "setPreferOnline": turn.preferOnline = bool(0)
         case "setClip":         turn.setClip(str(0))
-        case "setAutoStop":     turn.autoStop = bool(0)
+        case "setAutoStop":     break   // 兼容旧前端：所有录音统一手动停止
         case "pruneExamAudio":  turn.prune("exam_", keep: str(0), idParts: 2)
         case "pruneChatAudio":  turn.prune("opic_", keep: str(0), idParts: 1)
         case "startTurn":       turn.start(Int(dbl(0)))
@@ -792,7 +792,6 @@ final class TurnEngine {
     private var voicedMs: Double = 0
     private var firstLoudAt: TimeInterval = 0
     private var lastLoudAt: TimeInterval = 0
-    var autoStop = true
     private var expectedMs: Double = 3000
     private var seq = 0
     private var clipName: String?
@@ -880,7 +879,7 @@ final class TurnEngine {
         js("Host.onTurnStart&&Host.onTurnStart()")
         Diag.shared.log("REC", "start seq=" + "\(mySeq)" + " exp=" + "\(Int(expectedMs))"
                         + "ms asr=" + (asrEnabled ? "1" : "0") + " ai=" + (aiEnabled ? "1" : "0")
-                        + " autoStop=" + (autoStop ? "1" : "0") + " clip=" + (clipName ?? "-"))
+                        + " manual=1 clip=" + (clipName ?? "-"))
         startRecording(mySeq)
     }
 
@@ -1073,22 +1072,8 @@ final class TurnEngine {
         let lv = min(1.0, rms * 9.0)
         js("Host.onLevel&&Host.onLevel(\(String(format: "%.3f", lv)))")
 
-        let dur = (now - t0) * 1000
-        let limit: Double = autoStop ? 20000 : 30000
-        if dur > limit {
-            DispatchQueue.main.async { self.stop() }
-            return
-        }
-        // 自动模式（只用于 OPI 对话）：静音 3.5s 才收，1.2s 会把思考中的停顿腰斩。
-        if autoStop && firstLoudAt > 0 && (now - lastLoudAt) > 3.5 && voicedMs > 600 {
-            DispatchQueue.main.async { self.stop() }
-            return
-        }
-        // 手动模式（练习 / 考试）：主控权交给用户再点一次，但仍留一道保险，
-        // 人声结束 8 秒后自动收掉，免得忘点停止一路录到 30 秒上限。
-        if !autoStop && firstLoudAt > 0 && (now - lastLoudAt) > 8.0 {
-            DispatchQueue.main.async { self.stop() }
-        }
+        // 所有录音只能由用户再点一次录音键（stopTurn）结束：
+        // 不设时长上限、不做静音自动收，思考中的停顿不会被腰斩。
     }
 
     /// 任意采集格式 → 16k 单声道 Float。

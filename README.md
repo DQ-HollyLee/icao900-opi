@@ -70,8 +70,8 @@ bash ios/build_ios.sh          # → ios/dist/ICAO900-OPI-ios-<版本>.ipa
   仍失败时，若开启了「云端语音转写」则用它兜底，否则交卷后人工判分
 - 识别统一用 `SFSpeechRecognizer`（en-US）：设备端优先（`requiresOnDeviceRecognition`），失败回落系统在线；
   未使用 iOS 26 的 `SpeechAnalyzer`（见 `PROJECT.md` 11.6 的取舍说明）
-- **录音一律手动停止**：说完自己再点一次麦克风（和 Android 一致）。原生侧留 30 秒上限 +
-  「检测到人声后静音 8 秒」兜底，不会把思考中的停顿当说完
+- **所有录音只能手动停止**：点麦克风开始，说完再点一次才结束；不设时长上限、不做静音自动停止
+  （900 句练习、组卷考试、OPI 练习、模拟对话、设置页「测试识别」三端一致）
 - **iPad 全尺寸适配**：`Info.plist` 的 `UIDeviceFamily` 已含 iPad，`@media` 在 720 / 1100 / 1300pt
   三档逐级放宽（章节 3~4 列、内容限宽居中）；iPadOS 26 窗口化后可任意拖拽尺寸
 - 其余功能（900 句、OPI 卡片、考官双嗓音 TTS、模拟对话六维评分 + ICAO 等级）与 Android 版一致

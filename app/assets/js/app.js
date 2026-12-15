@@ -866,7 +866,7 @@
   }
 
   /* 把还在进行的录音收掉。切页/退考试/换句时必须调用：
-     否则原生会一直录到 20 秒上限，而下次点录音时原生还在录，
+     否则原生会一直录下去（录音只能手动停止），而下次点录音时原生还在录，
      那一轮会被丢掉（表现：点了没反应、或录成了上一段）。 */
   function abortTurn() {
     var t = S.turn;
@@ -890,7 +890,7 @@
     if (box) { box.className = 'score-box'; box.innerHTML = ''; }
     var bt = $('#recTitle'), bd = $('#recDesc');
     if (bt) bt.textContent = '点击开始朗读';
-    if (bd) bd.textContent = S.ctx === 'exam' ? '凭听力复述，录完自动判分' : '练习只录音，回放对比原声';
+    if (bd) bd.textContent = S.ctx === 'exam' ? '凭听力复述，点停后自动判分' : '练习只录音，回放对比原声';
     var rp = $('#btnPlayRec'), sc = $('#btnScore'), rb = $('#btnRec');
     if (rp) rp.disabled = true;
     if (sc) sc.disabled = true;
@@ -924,15 +924,14 @@
     S.turn = { recording: true, ctx: S.ctx, rec: null, asr: null, t0: Date.now() };
     $('#btnRec').classList.add('recording');
     var chatTurn = (S.ctx === 'opichat');
-    /* 一律手动停止：说完再点一次麦克风。静音自动收会把思考中的停顿腰斩，
-       而且各端表现不一致；安全上限交给原生（30 秒 + 说完 8 秒无人声兜底）。 */
-    var manualStop = true;
+    /* 三端统一：所有录音都只能手动停止（无时长上限、无静音自动收），
+       说完再点一次麦克风才结束；练习 / 考试 / 模拟对话 / 设置页测试识别都一样。 */
     $('#recTitle').textContent = chatTurn ? '正在作答…' : '正在录音…';
     $('#recDesc').textContent = chatTurn
       ? '说完请再点一次麦克风，结束并交给考官评分'
-      : '说完请再点一次麦克风结束（最长 30 秒）';
+      : '说完请再点一次麦克风结束';
     try {
-      if (B.setAutoStop) B.setAutoStop(!manualStop);   // 前端不再启用静音自动收
+      if (B.setAutoStop) B.setAutoStop(false);         // 兼容旧壳：显式关闭自动停止
       if (B.setClip) {
         var clip = '';
         if (S.ctx === 'exam' && S.exam) {
@@ -947,7 +946,7 @@
       if (B.setAsrEnabled) B.setAsrEnabled(S.ctx === 'exam' && !useLocal);
       dbg('REC', 'startTurn ctx=' + S.ctx + ' exp=' + expectedMs(it) +
         ' clip=' + (clip || '-') + ' ai=' + aiReady() + ' local=' + localReady() +
-        ' manual=' + manualStop);
+        ' manual=1');
       B.startTurn(expectedMs(it));
     } catch (e) { toast('录音启动失败'); }
   }
@@ -994,7 +993,7 @@
   function finalizeTurn() {
     var t = S.turn, it = ctxItem();
     if (!t || !t.rec || !it) return;
-    /* 录音可能是自动停的（静音 1.2s / 20s 上限），这里必须把"正在录音"的标记清掉，
+    /* 原生回报录音落盘后，这里必须把"正在录音"的标记清掉，
        否则按钮还是红的，用户下一次点会发 stopTurn，把刚录的这段当空气丢掉。 */
     t.recording = false;
     var rb0 = $('#btnRec');
@@ -2557,13 +2556,12 @@
     S.probeInRec = true;
     try {
       if (B.setClip) B.setClip('');
-      if (B.setAutoStop) B.setAutoStop(true);   // 自检固定短音，别继承练习/考试的手动模式
+      if (B.setAutoStop) B.setAutoStop(false);   // 所有录音统一手动停止
       if (B.setAsrEnabled) B.setAsrEnabled(!(localUsable() && S.settings.localAsr));
       syncAi();
-      probeMask(true, '正在录音', localReady() ? '请朗读一句英文，录完用本地模型转写（最多 8 秒）'
-        : (aiReady() ? '请朗读一句英文，录完用 AI 转写（最多 8 秒）'
-          : '请朗读一句英文（最多 8 秒，不说话也会自动结束）'));
-      startProbeTimer(8000, '录音超时，已自动结束');
+      probeMask(true, '正在录音', localReady() ? '请朗读一句英文，读完后点「停止并识别」，用本地模型转写'
+        : (aiReady() ? '请朗读一句英文，读完后点「停止并识别」，用 AI 转写'
+          : '请朗读一句英文，读完后点「停止并识别」'));
       B.startTurn(4000);
     } catch (e) {
       S.asrProbe = false;
@@ -2584,11 +2582,10 @@
     S.probeInRec = true;
     try {
       if (B.setClip) B.setClip('');
-      if (B.setAutoStop) B.setAutoStop(true);
+      if (B.setAutoStop) B.setAutoStop(false);
       if (B.setAsrEnabled) B.setAsrEnabled(false);   // 本地模式不用系统识别
       if (B.setAi) B.setAi(false, '', '', '');
-      probeMask(true, '正在录音', '请朗读一句英文，录完用本地模型转写（最多 8 秒）');
-      startProbeTimer(8000, '录音超时，已自动结束');
+      probeMask(true, '正在录音', '请朗读一句英文，读完后点「停止并识别」，用本地模型转写');
       B.startTurn(4000);
     } catch (e) {
       S.asrProbe = false;
